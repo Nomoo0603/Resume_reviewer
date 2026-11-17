@@ -101,6 +101,11 @@ def record_review_credit(reviewer_id, resume_id):
     return current_app.extensions["storage"].record_review_credit(reviewer_id, resume_id)
 
 
+def revoke_review_credit(reviewer_id, resume_id):
+    """Remove the credit if the reviewer no longer has any comment on that resume."""
+    return current_app.extensions["storage"].revoke_review_credit(reviewer_id, resume_id)
+
+
 def review_balance(user_id):
     """Return {"given": resumes reviewed for others, "posted": resumes submitted}."""
     return current_app.extensions["storage"].review_balance(user_id)

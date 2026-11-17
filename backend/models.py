@@ -13,6 +13,8 @@ class User(Base):
     id = Column(Integer, primary_key=True)
     email = Column(Text, nullable=False, unique=True)
     password_hash = Column(Text, nullable=False)
+    # Only ever goes up, so deleting a resume does not free a post for reuse.
+    resumes_posted = Column(Integer, nullable=False, server_default="0")
     __table_args__ = (CheckConstraint(func.length(func.trim(email)) > 0),)
 
 

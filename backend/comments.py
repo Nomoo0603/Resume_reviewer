@@ -74,5 +74,7 @@ def delete(comment_id):
     require_owner(comment["author_id"])
     if not database.delete_comment(comment_id):
         abort(404)
+    # Deleting your own review gives back its credit; an owner deleting the resume does not.
+    database.revoke_review_credit(comment["author_id"], comment["resume_id"])
     flash("Comment deleted.")
     return redirect(url_for("resumes.detail", resume_id=comment["resume_id"]), code=303)

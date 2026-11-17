@@ -3,7 +3,7 @@ from pathlib import Path
 import click
 from flask import current_app, g
 from flask.cli import with_appcontext
-from sqlalchemy import create_engine, event, inspect, select, func, delete, union
+from sqlalchemy import create_engine, event, inspect, select, func, delete, union, update
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -127,6 +127,11 @@ def resume_data(resume, has_peer_feedback=False):
     }
 
 
+def live_resume_count(user_id):
+    """SQL expression: how many resumes this user has right now."""
+    return select(func.count(Resume.id)).where(Resume.user_id == user_id).scalar_subquery()
+
+
 def create_resume(user_id, content, target_field, feedback_request):
     """Save one resume and roll back if any database operation fails."""
     db = get_db()
@@ -135,6 +140,9 @@ def create_resume(user_id, content, target_field, feedback_request):
     db.add(resume)
     try:
         db.flush()
+        db.execute(update(User).where(User.id == user_id).values(
+            resumes_posted=func.max(User.resumes_posted + 1, live_resume_count(user_id))
+        ))
         result = resume_data(resume)
         db.commit()
     except SQLAlchemyError:
@@ -242,6 +250,10 @@ def delete_resume(resume_id):
     if resume is None:
         return False
     try:
+        # Count this resume as posted before it goes, so deleting never frees a post.
+        db.execute(update(User).where(User.id == resume.user_id).values(
+            resumes_posted=func.max(User.resumes_posted, live_resume_count(resume.user_id))
+        ))
         comment_ids = select(Comment.id).where(Comment.resume_id == resume_id)
         db.execute(delete(CommentRating).where(CommentRating.comment_id.in_(comment_ids)))
         db.execute(delete(Comment).where(Comment.resume_id == resume_id))
@@ -367,8 +379,27 @@ def review_balance(user_id):
     )
     recorded = select(ReviewCredit.resume_id).where(ReviewCredit.reviewer_id == user_id)
     given = db.scalar(select(func.count()).select_from(union(current, recorded).subquery()))
-    posted = db.scalar(select(func.count(Resume.id)).where(Resume.user_id == user_id))
-    return {"given": given, "posted": posted}
+    # Live count covers resumes posted before the counter existed.
+    live = db.scalar(select(func.count(Resume.id)).where(Resume.user_id == user_id))
+    counted = db.scalar(select(User.resumes_posted).where(User.id == user_id)) or 0
+    return {"given": given, "posted": max(live, counted)}
+
+
+def revoke_review_credit(reviewer_id, resume_id):
+    """Drop the credit when the reviewer deleted their last comment on that resume."""
+    db = get_db()
+    still_reviewed = select(Comment.id).where(
+        Comment.resume_id == resume_id, Comment.author_id == reviewer_id
+    ).exists()
+    try:
+        db.execute(delete(ReviewCredit).where(
+            ReviewCredit.reviewer_id == reviewer_id, ReviewCredit.resume_id == resume_id,
+            ~still_reviewed,
+        ))
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
 
 
 def is_ready():
