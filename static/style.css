@@ -25,7 +25,7 @@ form {
     border-radius: var(--radius-md);
 }
 
-textarea {
+input:not([type="hidden"]), textarea {
     min-width: 0;
     padding: var(--space-4);
     color: var(--color-text);
@@ -42,12 +42,11 @@ textarea::placeholder {
 }
 
 /* Keep keyboard focus visible against the input background. */
-textarea:focus {
-    border-color: var(--color-focus-border);
-}
-
+input:not([type="hidden"]):focus-visible,
+select:focus-visible,
 textarea:focus,
 button:focus-visible {
+    border-color: var(--color-focus-border);
     outline: 2px solid var(--color-focus-border);
     outline-offset: 2px;
     box-shadow: var(--focus-ring);
@@ -179,4 +178,21 @@ button:disabled {
     .resume-review .resume-text {
         padding: var(--space-4);
     }
+}
+
+.message-error, .message-success { padding: var(--space-3); border: 1px solid currentColor; border-radius: var(--radius-sm); }
+.message-error { color: var(--color-error); }
+.message-success { color: var(--color-success); }
+
+.feedback-request { white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--space-4); background: var(--color-surface); border-radius: var(--radius-md); }
+
+/* Ownership is a compact label rather than a heading or paragraph. */
+.badge {
+    display: inline-block;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-accent);
+    color: var(--color-text);
+    font-size: var(--text-sm);
+    font-weight: bold;
 }

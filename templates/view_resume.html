@@ -1,59 +1,99 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Review Resume | Resume Reviewer</title>
-    <link rel="stylesheet" href="../static/style.css">
-</head>
-<body>
-    <main class="container resume-review">
-        <header class="review-header">
-            <a class="back-link" href="/submit">Back to Submit Resume</a>
-            <h1>Review Resume</h1>
-        </header>
+{% extends "base.html" %}
+{% block title %}Resume {{ resume.id }} | Resume Reviewer{% endblock %}
+{% block page_class %} review-page{% endblock %}
+{% block content %}
+<div class="resume-review">
+    <header class="review-header">
+        <p><a class="back-link" href="{{ url_for('resumes.new') }}">Submit another résumé</a></p>
+        <h2>{{ resume.target_field or "Review Resume" }}</h2>
+        <p>Submitted <time title="{{ resume.created_at }} UTC">{{ resume.created_at | readable_date }}</time></p>
+        <p>{{ "Peer feedback received" if resume.has_peer_feedback else "Awaiting peer feedback" }}</p>
+    </header>
 
-        {# Flask context: resume = {"content": "resume text"} or None;
-           comments = [{"content": "feedback text"}] or []. Both may be omitted. #}
-        <section class="resume-section" aria-labelledby="resume-heading">
-            <h2 id="resume-heading">Resume</h2>
-            {% if resume is defined and resume and resume.content is defined and resume.content %}
-            <!-- Escape user text; CSS preserves its line breaks without rendering HTML. -->
-            <div class="resume-text">{{ resume.content | e }}</div>
+    <section class="resume-section" aria-labelledby="resume-heading">
+        {% if resume.feedback_request %}
+        <h3>Requested feedback</h3>
+        <div class="feedback-request">{{ resume.feedback_request }}</div>
+        {% endif %}
+        <h3 id="resume-heading">Resume</h3>
+        <!-- Jinja escapes user text; CSS preserves line breaks. -->
+        <div class="resume-text">{{ resume.content }}</div>
+        {% if g.user.id == resume.user_id %}
+        <p><a href="{{ url_for('resumes.edit', resume_id=resume.id) }}">Edit resume</a></p>
+        <form method="post" action="{{ url_for('resumes.delete', resume_id=resume.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit">Delete resume and its comments</button>
+        </form>
+        {% endif %}
+    </section>
+
+    <section class="comments-section" aria-labelledby="comments-heading">
+        <h3 id="comments-heading">Discussion</h3>
+        <p>Comments are shown with the current resume and may refer to an earlier version.</p>
+        <ul class="comment-list">
+            {% for comment in comments %}
+            <li>
+                <article id="comment-{{ comment.id }}">
+                    <p><a href="{{ url_for('ratings.reviewer', user_id=comment.author_id) }}">{{ comment.author_display_name }}</a> <span class="note">(reviewer #{{ comment.author_id }})</span>{% if comment.author_id == resume.user_id %} (resume owner){% endif %}
+                        — <time title="{{ comment.created_at }} UTC">{{ comment.created_at | readable_date }}</time></p>
+                    <div class="comment-text">{{ comment.content }}</div>
+                    {% if comment.id in ratings %}
+                    <p>Owner rated this {{ "helpful" if ratings[comment.id] else "not helpful" }}.</p>
+                    {% endif %}
+                    {% if comment.pushes_exaggeration %}
+                    <p class="flag">⚠ The owner says this advice pushes them to exaggerate.</p>
+                    {% endif %}
+                    {% if g.user.id == resume.user_id and comment.author_id != resume.user_id %}
+                    <form method="post" action="{{ url_for('ratings.save', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <p class="note">Was this feedback useful to you?</p>
+                        <button type="submit" name="helpful" value="1">Helpful</button>
+                        <button type="submit" name="helpful" value="0">Not helpful</button>
+                    </form>
+                    <form method="post" action="{{ url_for('ratings.exaggeration', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        {% if comment.pushes_exaggeration %}
+                        <button type="submit" name="flagged" value="0">Remove exaggeration flag</button>
+                        {% else %}
+                        <button type="submit" name="flagged" value="1">This pushes me to exaggerate</button>
+                        {% endif %}
+                    </form>
+                    {% if comment.id in ratings %}
+                    <form method="post" action="{{ url_for('ratings.delete', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit">Remove rating</button>
+                    </form>
+                    {% endif %}
+                    {% endif %}
+                    {% if g.user.id == comment.author_id %}
+                    <p><a href="{{ url_for('comments.edit', comment_id=comment.id) }}">Edit comment</a></p>
+                    <form method="post" action="{{ url_for('comments.delete', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit">Delete comment</button>
+                    </form>
+                    {% endif %}
+                </article>
+            </li>
             {% else %}
-            <p class="note">No resume is available to review yet.</p>
-            {% endif %}
-        </section>
+            <li class="note">No comments yet.</li>
+            {% endfor %}
+        </ul>
+    </section>
 
-        <!-- Existing feedback follows the resume in reading order. -->
-        <section class="comments-section" aria-labelledby="comments-heading">
-            <h2 id="comments-heading">Comments</h2>
-            <ul class="comment-list">
-                {% for comment in comments | default([], true) %}
-                <li class="comment-text">{{ comment.content | e }}</li>
-                {% else %}
-                <li class="note">No comments yet.</li>
-                {% endfor %}
-            </ul>
-        </section>
-
-        <!-- Posting stays disabled until a backend submission handler is connected. -->
-        <section class="comment-form-section" aria-labelledby="write-comment-heading">
-            <h2 id="write-comment-heading">Write a comment</h2>
-            <form>
-                <label for="comment">Your feedback</label>
-                <p id="comment-instructions" class="note">Give specific feedback: identify a section and suggest a concrete improvement.</p>
-                <textarea
-                    id="comment"
-                    name="comment"
-                    rows="6"
-                    aria-describedby="comment-instructions posting-status"
-                    placeholder="For example, add a measurable result to your most recent role."
-                ></textarea>
-                <button type="button" disabled aria-describedby="posting-status">Post Comment</button>
-                <p id="posting-status" class="note">Comment posting will be available once the backend is connected. Drafts are not saved.</p>
-            </form>
-        </section>
-    </main>
-</body>
-</html>
+    <section class="comment-form-section" aria-labelledby="write-comment-heading">
+        <h3 id="write-comment-heading">Add feedback or a follow-up</h3>
+        <form method="post" action="{{ url_for('comments.create', resume_id=resume.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label for="comment">Your comment</label>
+            <p id="comment-instructions" class="note">For useful feedback, identify the passage or problem,
+                explain why it matters, and suggest a concrete improvement. Suggest clearer wording for what
+                actually happened; don't invent numbers or results. Questions and owner follow-ups are welcome.</p>
+            <textarea id="comment" name="comment" rows="6" maxlength="{{ comment_limit }}" required
+                aria-describedby="comment-instructions comment-limit"
+                placeholder="For example, describe what you actually did and who it helped."></textarea>
+            <p id="comment-limit" class="note">Up to {{ comment_limit }} characters. All authenticated members can read comments.</p>
+            <button type="submit">Post comment</button>
+        </form>
+    </section>
+</div>
+{% endblock %}
