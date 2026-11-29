@@ -1,8 +1,12 @@
 """Validate resume submissions and serve pages for authenticated members."""
 
+from io import BytesIO
 from urllib.parse import urlsplit, parse_qs
+import zipfile
 
-from flask import current_app, Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from docx import Document
+from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
+from pypdf import PdfReader
 
 from backend import database
 from backend.auth import login_required
@@ -31,6 +35,39 @@ def submission_error(content, target_field, feedback_request, content_format="pl
     return None
 
 
+MAX_PDF_PAGES = 10
+MAX_DOCX_UNZIPPED = 10 * 1024 * 1024
+MAX_PAGE_CONTENT = 1024 * 1024  # a text-heavy resume page is well under 100 KB
+
+
+def file_text(upload):
+    """Extract plain text, checking page and unpacked-size limits before parsing."""
+    data = BytesIO(upload.read())
+    name = upload.filename.lower()
+    if name.endswith(".pdf"):
+        reader = PdfReader(data)
+        if len(reader.pages) > MAX_PDF_PAGES:
+            return None
+        text = ""
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is not None and len(contents.get_data()) > MAX_PAGE_CONTENT:
+                return None
+            text += (page.extract_text() or "") + "\n"
+            if len(text.strip()) > RESUME_LIMIT:
+                break  # already too long; submission_error reports it
+        return text.strip()
+    if name.endswith(".docx"):
+        with zipfile.ZipFile(data) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > MAX_DOCX_UNZIPPED:
+                return None
+        return "\n".join(paragraph.text for paragraph in Document(data).paragraphs).strip()
+    return None
+
+
+UNREADABLE_FILE = "Upload a readable .pdf or .docx file, or paste your resume as text."
+
+
 def submission_form(content="", target_field="", feedback_request="", error=None, resume=None, content_format="plain"):
     """Keep form values and limits together for initial display and errors."""
     return render_template(
@@ -57,7 +94,7 @@ def create():
     feedback_request = request.form.get("feedback_request", "")
     content_format = request.form.get("content_format", "plain")
     try:
-        content = submitted_content(content, content_format)
+        content, content_format = submitted_content(content, content_format)
     except ValueError as problem:
         return submission_form(content, target_field, feedback_request, str(problem), content_format=content_format), 400
     error = submission_error(content, target_field, feedback_request, content_format)
@@ -97,7 +134,7 @@ def edit(resume_id):
         feedback_request = request.form.get("feedback_request", "")
         content_format = request.form.get("content_format", "plain")
         try:
-            content = submitted_content(content, content_format)
+            content, content_format = submitted_content(content, content_format)
         except ValueError as problem:
             return submission_form(content, target_field, feedback_request, str(problem), resume, content_format), 400
         error = submission_error(content, target_field, feedback_request, content_format)
@@ -192,10 +229,19 @@ def list_return_context():
 
 
 def submitted_content(content, content_format):
-    """Keep HTML submission disabled until the Quill integration is ready."""
+    """Return validated text and its format. File uploads always produce plain text."""
+    upload = request.files.get("resume_file")
+    if upload is not None and upload.filename:
+        try:
+            content = file_text(upload)
+        except Exception as error:  # The PDF and DOCX readers raise different errors for unreadable files.
+            raise ValueError(UNREADABLE_FILE) from error
+        if content is None:
+            raise ValueError(UNREADABLE_FILE)
+        content_format = "plain"
     if content_format == "html" and not current_app.config["RICH_TEXT_ENABLED"]:
         raise ValueError("Formatted editing is not available yet.")
-    return prepare_content(content, content_format)
+    return prepare_content(content, content_format), content_format
 
 
 @bp.get("/resumes/<int:resume_id>/revisions/<int:revision_id>")
