@@ -1,19 +1,18 @@
-"""Implement storage operations using SQLite and SQLAlchemy."""
+"""Implement storage operations using SQLite or Postgres with SQLAlchemy."""
 from pathlib import Path
+from datetime import datetime, timezone
 import click
 from flask import current_app, g
 from flask.cli import with_appcontext
 from sqlalchemy import create_engine, event, inspect, select, func, delete
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
-from backend.models import Base, Comment, Resume, User
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.dialects.postgresql import insert as postgres_insert
-from backend.models import CommentRating
-from backend.sqlite_upgrade import SCHEMA_VERSION, upgrade_db_command
-from backend.sqlite_upgrade import backup_db_command
+from backend.models import Base, Comment, CommentRating, Resume, User
+from backend.sqlite_upgrade import SCHEMA_VERSION, backup_db_command, upgrade_db_command
 
 
 def configure_connection(connection, connection_record):
@@ -89,7 +88,8 @@ def user_data(user):
     """Copy a database object into a plain record that works outside a session."""
     if user is None:
         return None
-    return {"id": user.id, "email": user.email, "password_hash": user.password_hash}
+    return {"id": user.id, "email": user.email, "password_hash": user.password_hash,
+            "display_name": user.display_name or "Reviewer"}
 
 
 def get_user_by_email(email):
@@ -103,12 +103,12 @@ def get_user_by_id(user_id):
     return user_data(get_db().get(User, user_id))
 
 
-def create_user(email, password_hash):
+def create_user(email, password_hash, display_name=""):
     """Save one user atomically; return None if the email already exists."""
     db = get_db()
-    user = User(email=email, password_hash=password_hash)
-    db.add(user)
+    user = User(email=email, password_hash=password_hash, display_name=display_name)
     try:
+        db.add(user)
         db.flush()  # Get the new ID before committing and expiring the ORM object.
         result = user_data(user)
         db.commit()
@@ -117,10 +117,18 @@ def create_user(email, password_hash):
         if get_user_by_email(email) is not None:
             return None
         raise
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return result
+
+
+def utc_timestamp(value):
+    """Normalize offset-aware database timestamps before the UI labels them UTC."""
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return value  # SQLite CURRENT_TIMESTAMP already stores UTC.
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def resume_data(resume, has_peer_feedback=False):
@@ -131,7 +139,7 @@ def resume_data(resume, has_peer_feedback=False):
         "id": resume.id,
         "user_id": resume.user_id,
         "content": resume.content,
-        "created_at": resume.created_at,
+        "created_at": utc_timestamp(resume.created_at),
         "target_field": resume.target_field,
         "feedback_request": resume.feedback_request,
         "has_peer_feedback": has_peer_feedback,
@@ -143,12 +151,12 @@ def create_resume(user_id, content, target_field, feedback_request):
     db = get_db()
     resume = Resume(user_id=user_id, content=content, target_field=target_field,
                     feedback_request=feedback_request)
-    db.add(resume)
     try:
+        db.add(resume)
         db.flush()
         result = resume_data(resume)
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return result
@@ -197,7 +205,8 @@ def comment_data(comment):
         return None
     return {
         "id": comment.id, "resume_id": comment.resume_id, "author_id": comment.author_id,
-        "content": comment.content, "created_at": comment.created_at,
+        "content": comment.content, "created_at": utc_timestamp(comment.created_at),
+        "pushes_exaggeration": comment.pushes_exaggeration,
     }
 
 
@@ -205,12 +214,12 @@ def create_comment(resume_id, author_id, content):
     """Save a comment atomically; foreign keys require an existing resume and author."""
     db = get_db()
     comment = Comment(resume_id=resume_id, author_id=author_id, content=content)
-    db.add(comment)
     try:
+        db.add(comment)
         db.flush()
         result = comment_data(comment)
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return result
@@ -218,11 +227,13 @@ def create_comment(resume_id, author_id, content):
 
 def list_comments(resume_id):
     """Read only this resume's comments in a stable discussion order."""
-    query = select(Comment).where(Comment.resume_id == resume_id)
+    query = select(Comment, User.display_name).join(User, User.id == Comment.author_id).where(Comment.resume_id == resume_id)
     query = query.order_by(Comment.created_at, Comment.id)
     records = []
-    for comment in get_db().scalars(query):
-        records.append(comment_data(comment))
+    for comment, display_name in get_db().execute(query):
+        record = comment_data(comment)
+        record["author_display_name"] = display_name or "Reviewer"
+        records.append(record)
     return records
 
 
@@ -234,15 +245,15 @@ def get_comment_by_id(comment_id):
 def update_resume(resume_id, content, target_field, feedback_request):
     """Change only the editable fields, keeping ownership, creation time, and comments."""
     db = get_db()
-    resume = db.get(Resume, resume_id)
-    if resume is None:
-        return False
-    resume.content = content
-    resume.target_field = target_field
-    resume.feedback_request = feedback_request
     try:
+        resume = db.get(Resume, resume_id)
+        if resume is None:
+            return False
+        resume.content = content
+        resume.target_field = target_field
+        resume.feedback_request = feedback_request
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return True
@@ -251,16 +262,16 @@ def update_resume(resume_id, content, target_field, feedback_request):
 def delete_resume(resume_id):
     """Delete children before their parent in one transaction, preserving foreign keys."""
     db = get_db()
-    resume = db.get(Resume, resume_id)
-    if resume is None:
-        return False
     try:
+        resume = db.get(Resume, resume_id)
+        if resume is None:
+            return False
         comment_ids = select(Comment.id).where(Comment.resume_id == resume_id)
         db.execute(delete(CommentRating).where(CommentRating.comment_id.in_(comment_ids)))
         db.execute(delete(Comment).where(Comment.resume_id == resume_id))
         db.delete(resume)
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return True
@@ -269,13 +280,28 @@ def delete_resume(resume_id):
 def update_comment(comment_id, content):
     """Change only comment text, retaining its author, resume, and creation time."""
     db = get_db()
-    comment = db.get(Comment, comment_id)
-    if comment is None:
-        return False
-    comment.content = content
     try:
+        comment = db.get(Comment, comment_id)
+        if comment is None:
+            return False
+        comment.content = content
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
+        db.rollback()
+        raise
+    return True
+
+
+def flag_exaggeration(comment_id, flagged):
+    """Set or clear the owner's 'pushes me to exaggerate' flag on one comment."""
+    db = get_db()
+    try:
+        comment = db.get(Comment, comment_id)
+        if comment is None:
+            return False
+        comment.pushes_exaggeration = flagged
+        db.commit()
+    except Exception:
         db.rollback()
         raise
     return True
@@ -284,14 +310,14 @@ def update_comment(comment_id, content):
 def delete_comment(comment_id):
     """Delete a single comment and roll back a failed write."""
     db = get_db()
-    comment = db.get(Comment, comment_id)
-    if comment is None:
-        return False
     try:
+        comment = db.get(Comment, comment_id)
+        if comment is None:
+            return False
         db.execute(delete(CommentRating).where(CommentRating.comment_id == comment_id))
         db.delete(comment)
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
     return True
@@ -310,7 +336,7 @@ def save_rating(comment_id, rater_id, helpful):
     try:
         db.execute(statement)
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
 
@@ -323,7 +349,7 @@ def delete_rating(comment_id, rater_id):
             CommentRating.comment_id == comment_id, CommentRating.rater_id == rater_id
         ))
         db.commit()
-    except SQLAlchemyError:
+    except Exception:
         db.rollback()
         raise
 
@@ -371,4 +397,19 @@ def is_ready():
                 connection.execute(select(table).limit(0))
     except SQLAlchemyError:
         return False
+    return True
+
+
+def update_display_name(user_id, display_name):
+    """Save an account name atomically."""
+    db = get_db()
+    try:
+        user = db.get(User, user_id)
+        if user is None:
+            return False
+        user.display_name = display_name
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return True
