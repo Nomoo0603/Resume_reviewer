@@ -3,7 +3,7 @@ from pathlib import Path
 import click
 from flask import current_app, g
 from flask.cli import with_appcontext
-from sqlalchemy import case, create_engine, event, inspect, select, func, delete
+from sqlalchemy import case, create_engine, event, false, inspect, select, func, delete
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -178,14 +178,18 @@ def list_resumes(user_id=None, target_field="", limit=10, offset=0, preferred_fi
         if category is None:
             return []
         query = query.where(func.canonical_field(Resume.target_field) == category)
-    order = [Resume.created_at.desc(), Resume.id.desc()]
+    in_review_fields = false()
     if preferred_fields:
-        order.insert(0, case((func.canonical_field(Resume.target_field).in_(preferred_fields), 0), else_=1))
-    query = query.order_by(*order)
+        matches = func.canonical_field(Resume.target_field).in_(preferred_fields)
+        in_review_fields = case((matches, True), else_=False).label("in_review_fields")
+        query = query.order_by(in_review_fields.desc())
+    query = query.add_columns(in_review_fields).order_by(Resume.created_at.desc(), Resume.id.desc())
     rows = get_db().execute(query.limit(limit).offset(offset)).all()
     records = []
-    for resume, has_peer_feedback in rows:
-        records.append(resume_data(resume, has_peer_feedback))
+    for resume, has_peer_feedback, is_match in rows:
+        record = resume_data(resume, has_peer_feedback)
+        record["in_review_fields"] = is_match
+        records.append(record)
     return records
 
 
