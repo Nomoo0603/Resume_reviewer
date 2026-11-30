@@ -16,6 +16,17 @@ on that host. For production, plan a tested data transfer before switching users
 
 Open /ready, sign in with two test accounts, submit a sample resume, and comment
 from the second account. Push a change to the linked preview branch. Confirm Vercel
-deploys the new commit and both users can read the same discussion. After the
-team merges the running app into main, set main as the production branch and use
-separate Production secrets and a production database.
+deploys the new commit and both users can read the same discussion. After this Postgres support is reviewed and merged into main, select main as
+the production branch and use separate Production secrets and a production database.
+The current main branch uses SQLite until this PR is merged.
+
+The same DATABASE_URL setting works on Render. A free Render web service cannot
+keep a local SQLite database across restarts or redeploys. Initialize a new, empty
+Postgres database once; do not put init-db in the build or start command. Existing
+SQLite data needs a separately tested transfer. Do not delete or reinitialize an
+existing database to fix a readiness error.
+
+Before sharing a preview, check it in a signed-out browser. Vercel deployment
+protection may require a team login even when the build succeeds. The project
+owner needs to provide an authorized share link or configure public access.
+A successful build alone does not verify login or persistence.
