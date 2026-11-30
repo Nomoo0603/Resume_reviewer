@@ -1,17 +1,11 @@
 """Validate resume submissions and serve pages for authenticated members."""
 
-from io import BytesIO
-import zipfile
-
-from docx import Document
-from docx.table import Table
-from docx.text.paragraph import Paragraph
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
-from pypdf import PdfReader
 
 from backend import database
 from backend.auth import login_required
 from backend.comments import COMMENT_LIMIT
+from backend.uploads import MAX_UPLOAD_BYTES, extract_upload, UploadError
 from backend.models import FIELDS
 from backend.permissions import require_owner
 
@@ -31,66 +25,6 @@ def submission_error(content, target_field, feedback_request):
         return "Choose a target field from the list."
     if len(feedback_request) > FEEDBACK_LIMIT:
         return f"Keep your feedback request within {FEEDBACK_LIMIT:,} characters."
-    return None
-
-
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024
-MAX_PDF_PAGES = 10
-MAX_DOCX_UNZIPPED = 10 * 1024 * 1024
-MAX_PAGE_CONTENT = 1024 * 1024  # a text-heavy resume page is well under 100 KB
-
-
-def file_text(upload):
-    """Extract plain text, checking page and unpacked-size limits before parsing."""
-    raw = upload.read(MAX_UPLOAD_BYTES + 1)
-    if not raw or len(raw) > MAX_UPLOAD_BYTES:
-        return None
-    data = BytesIO(raw)
-    name = upload.filename.lower()
-    if name.endswith(".pdf"):
-        if not raw.startswith(b"%PDF-"):
-            return None
-        reader = PdfReader(data)
-        if reader.is_encrypted:
-            return None
-        if len(reader.pages) > MAX_PDF_PAGES:
-            return None
-        text = ""
-        for page in reader.pages:
-            contents = page.get_contents()
-            if contents is not None and len(contents.get_data()) > MAX_PAGE_CONTENT:
-                return None
-            text += (page.extract_text() or "") + "\n"
-            if len(text.strip()) > RESUME_LIMIT:
-                break  # The import form reports the length error.
-        return text.strip()
-    if name.endswith(".docx"):
-        with zipfile.ZipFile(data) as archive:
-            if sum(entry.file_size for entry in archive.infolist()) > MAX_DOCX_UNZIPPED:
-                return None
-            if "word/document.xml" not in archive.namelist():
-                return None
-        data.seek(0)
-        parts = []
-        text_length = 0
-        for block in Document(data).iter_inner_content():
-            before = len(parts)
-            if isinstance(block, Paragraph):
-                parts.append(block.text)
-            elif isinstance(block, Table):
-                for row in block.rows:
-                    seen = set()
-                    cells = []
-                    for cell in row.cells:
-                        if cell._tc not in seen:
-                            seen.add(cell._tc)
-                            cells.append(cell.text)
-                    parts.append("\t".join(cells))
-            # Stop early only if the text exceeds the limit even without separators.
-            text_length += sum(len(part.strip()) for part in parts[before:])
-            if text_length > RESUME_LIMIT:
-                break
-        return "\n".join(parts).strip()
     return None
 
 
@@ -246,9 +180,9 @@ def review_upload(upload, resume=None):
     if upload is None or not upload.filename:
         return submission_form(pasted, target, feedback, "Choose a PDF or DOCX file to import.", resume), 400
     try:
-        content = file_text(upload)
-    except Exception:  # Both parsers raise several kinds of errors for unreadable files.
-        content = None
+        content = extract_upload(upload)
+    except UploadError as error:
+        return submission_form(pasted, target, feedback, str(error), resume), error.status
     if content is None:
         return submission_form(pasted, target, feedback, UNREADABLE_FILE, resume), 400
     if not content.strip():
