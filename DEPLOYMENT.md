@@ -9,6 +9,9 @@ Initial code: current team main, Postgres support from #94, the reviewed upload
 confirmation flow from #118, and the isolated parser modules/dependency versions
 from Khalifa's #120. The parser keeps the Python dependency path so it can find
 Vercel's packaged libraries, but receives no database/session credentials.
+The blue design from #123 is integrated with current forms and ownership controls
+in `fix/blue-ui-current-app`; required display names, field dropdowns, editing,
+ratings, navigation logout and the upload review step are retained.
 This deployment does not mean these PRs have been merged into the shared main.
 
 ## Updates
