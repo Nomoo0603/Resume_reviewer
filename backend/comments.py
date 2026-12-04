@@ -26,17 +26,38 @@ def comment_error(content):
     return None
 
 
-def review_content(form):
-    """Join the template sections into one comment; return an error message if one is missing.
+HEADINGS = tuple(f"{label}:" for _, label, _ in SECTIONS)
 
-    Saving the sections as labelled text keeps the database unchanged.
+
+def review_content(form):
+    """Join the template sections into one comment; return an error message if one is wrong.
+
+    Saving the sections as labelled text keeps the database unchanged. An answer may not
+    contain a line that is itself a heading, so review_sections() always finds the real ones.
     """
-    parts = [(label, form.get(key, "").strip()) for key, label, _ in SECTIONS]
+    parts = [(label, form.get(key, "").replace("\r\n", "\n").strip()) for key, label, _ in SECTIONS]
     if not all(text for _, text in parts):
         return None, "Fill in every section of the review."
     if any(len(text) > SECTION_LIMIT for _, text in parts):
         return None, f"Keep each section within {SECTION_LIMIT:,} characters."
+    if any(line.strip() in HEADINGS for _, text in parts for line in text.split("\n")):
+        return None, "Reword any line that is only a section heading, such as \"Formatting:\"."
     return "\n\n".join(f"{label}:\n{text}" for label, text in parts), None
+
+
+def review_sections(content):
+    """Split a saved template review into {form name: answer}, or None for free text.
+
+    Line endings are normalized first: browsers send CRLF when a form is edited.
+    """
+    lines = content.replace("\r\n", "\n").split("\n")
+    starts = [i for i, line in enumerate(lines) if line in HEADINGS]
+    if [lines[i] for i in starts] != list(HEADINGS) or starts[0] != 0:
+        return None
+    ends = starts[1:] + [len(lines)]
+    values = {key: "\n".join(lines[start + 1:end]).strip()
+              for (key, _, _), start, end in zip(SECTIONS, starts, ends)}
+    return values if all(values.values()) else None
 
 
 @bp.post("/resumes/<int:resume_id>/comments")
@@ -74,11 +95,18 @@ def edit(comment_id):
     if resume is None:
         abort(404)
     content = comment["content"]
+    # A template review stays a template review; owner follow-ups and older comments stay free text.
+    values = review_sections(content) if comment["author_id"] != resume["user_id"] else None
+    structured = values is not None
     error = None
     status = 200
     if request.method == "POST":
-        content = request.form.get("comment", "")
-        error = comment_error(content)
+        if structured:
+            content, error = review_content(request.form)
+            values = request.form
+        else:
+            content = request.form.get("comment", "")
+            error = comment_error(content)
         if error is None:
             if not database.update_comment(comment_id, content):
                 abort(404)
@@ -87,7 +115,9 @@ def edit(comment_id):
                                     _anchor=f"comment-{comment_id}"), code=303)
         status = 400
     return render_template("comment_form.html", resume=resume, comment=comment,
-                           content=content, error=error, comment_limit=COMMENT_LIMIT), status
+                           content=content or "", error=error, comment_limit=COMMENT_LIMIT,
+                           sections=SECTIONS if structured else None,
+                           section_limit=SECTION_LIMIT, values=values), status
 
 
 @bp.post("/comments/<int:comment_id>/delete")
