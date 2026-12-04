@@ -10,6 +10,8 @@ from sqlalchemy.exc import OperationalError
 from backend.app import create_app
 from backend import database, sqlite_storage
 
+ANSWERS = {'clarity': 'My draft', 'formatting': 'One page', 'role_fit': 'Add SQL', 'top_changes': '1. Lead with impact'}
+
 
 class ReviewTimerTests(unittest.TestCase):
     def setUp(self):
@@ -40,7 +42,7 @@ class ReviewTimerTests(unittest.TestCase):
 
     def test_early_post_keeps_draft_and_a_locked_countdown(self):
         self.open_minutes_ago(4)
-        response = self.client.post(f'/resumes/{self.resume}/comments', data={'comment': 'My draft'})
+        response = self.client.post(f'/resumes/{self.resume}/comments', data=ANSWERS)
         page = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 400)
         self.assertIn('My draft', page)
@@ -57,9 +59,9 @@ class ReviewTimerTests(unittest.TestCase):
             return real_delete(table)
         with mock.patch.object(sqlite_storage, 'delete', side_effect=failing_delete):
             with self.assertRaises(OperationalError):
-                self.client.post(f'/resumes/{self.resume}/comments', data={'comment': 'Review'})
+                self.client.post(f'/resumes/{self.resume}/comments', data=ANSWERS)
         self.assertEqual(self.comments(), [])              # rolled back together
-        self.assertEqual(self.client.post(f'/resumes/{self.resume}/comments', data={'comment': 'Review'}).status_code, 303)
+        self.assertEqual(self.client.post(f'/resumes/{self.resume}/comments', data=ANSWERS).status_code, 303)
         self.assertEqual(len(self.comments()), 1)
         with self.app.app_context():
             self.assertIsNone(database.get_review_start(self.resume, self.peer))
