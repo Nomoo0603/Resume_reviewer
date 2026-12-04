@@ -1,5 +1,7 @@
 """Validate and save feedback from authenticated members."""
 
+import hashlib
+
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from backend import database
@@ -17,9 +19,18 @@ def comment_error(content):
     return None
 
 
+def resume_lines(resume):
+    """The lines shown, matching the numbered list on the resume page."""
+    return resume["content"].splitlines() or [""]
+
+
 def line_count(resume):
-    """Number of lines shown, matching the numbered list on the resume page."""
-    return max(1, len(resume["content"].splitlines()))
+    return len(resume_lines(resume))
+
+
+def resume_version(resume):
+    """Short fingerprint of the resume text, so a form opened before an edit is noticed."""
+    return hashlib.sha256(resume["content"].encode()).hexdigest()[:16]
 
 
 def line_error(value, resume, required):
@@ -27,9 +38,16 @@ def line_error(value, resume, required):
     if not value.strip():
         return None, ("Choose the resume line your review is about." if required else None)
     count = line_count(resume)
-    if not value.strip().isdigit() or not 1 <= int(value) <= count:
+    try:
+        number = int(value)
+    except ValueError:  # isdigit() accepts characters such as "²" that int() rejects
+        number = 0
+    if not 1 <= number <= count:
         return None, f"Choose a line number from 1 to {count}."
-    return int(value), None
+    if request.form.get("version", resume_version(resume)) != resume_version(resume):
+        return None, ("The resume changed while you were reviewing. Check that line "
+                      f"{number} is still the one you mean, then post again.")
+    return number, None
 
 
 @bp.post("/resumes/<int:resume_id>/comments")
@@ -47,8 +65,9 @@ def create(resume_id):
         return render_template("comment_form.html", resume=resume, content=content,
                                error=error, comment_limit=COMMENT_LIMIT, comment=None,
                                line=request.form.get("line", ""), line_count=line_count(resume),
-                               line_required=not is_owner), 400
-    comment = database.create_comment(resume_id, g.user["id"], content, line_number)
+                               line_required=not is_owner, version=resume_version(resume)), 400
+    line_text = resume_lines(resume)[line_number - 1] if line_number else None
+    comment = database.create_comment(resume_id, g.user["id"], content, line_number, line_text)
     return redirect(url_for("resumes.detail", resume_id=resume_id,
                             _anchor=f"comment-{comment['id']}"), code=303)
 
