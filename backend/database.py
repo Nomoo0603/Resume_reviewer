@@ -19,9 +19,9 @@ def get_user_by_id(user_id):
     return current_app.extensions["storage"].get_user_by_id(user_id)
 
 
-def create_user(email, password_hash):
+def create_user(email, password_hash, display_name=""):
     """Save a normalized email and password hash, or return None if duplicate."""
-    return current_app.extensions["storage"].create_user(email, password_hash)
+    return current_app.extensions["storage"].create_user(email, password_hash, display_name)
 
 
 def create_resume(user_id, content, target_field, feedback_request, share_token=None):
@@ -61,8 +61,11 @@ def get_comment_by_id(comment_id):
     return current_app.extensions["storage"].get_comment_by_id(comment_id)
 
 
-def update_resume(resume_id, content, target_field, feedback_request, share_token=None):
-    """Update validated fields after an ownership check; None share_token makes it public."""
+def update_resume(resume_id, content, target_field, feedback_request, share_token=...):
+    """Update validated fields after an ownership check.
+
+    share_token is left as it is unless given: a token makes the resume private, None public.
+    """
     return current_app.extensions["storage"].update_resume(
         resume_id, content, target_field, feedback_request, share_token
     )
@@ -76,6 +79,11 @@ def delete_resume(resume_id):
 def update_comment(comment_id, content):
     """Update validated text after an authorship check; return False if missing."""
     return current_app.extensions["storage"].update_comment(comment_id, content)
+
+
+def flag_exaggeration(comment_id, flagged):
+    """Set (1) or clear (0) the owner's exaggeration flag after permission checks."""
+    return current_app.extensions["storage"].flag_exaggeration(comment_id, flagged)
 
 
 def delete_comment(comment_id):
@@ -93,16 +101,26 @@ def delete_rating(comment_id, rater_id):
     return current_app.extensions["storage"].delete_rating(comment_id, rater_id)
 
 
+def mark_applied(comment_id, applied):
+    """Set (1) or clear (0) the owner's 'I used this' mark after permission checks."""
+    return current_app.extensions["storage"].mark_applied(comment_id, applied)
+
+
 def list_ratings(resume_id):
     """Return eligible owner ratings as a dictionary of comment ID to 0 or 1."""
     return current_app.extensions["storage"].list_ratings(resume_id)
 
 
 def get_reputation(user_id):
-    """Return helpful, total and percentage; an unrated percentage is None."""
+    """Return helpful, total, percentage (None if unrated) and applied-suggestion count."""
     return current_app.extensions["storage"].get_reputation(user_id)
 
 
 def is_ready():
     """Return whether the selected storage is available and has the current schema."""
     return current_app.extensions["storage"].is_ready()
+
+
+def update_display_name(user_id, display_name):
+    """Update the authenticated account’s public name."""
+    return current_app.extensions["storage"].update_display_name(user_id, display_name)
