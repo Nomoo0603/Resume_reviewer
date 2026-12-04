@@ -20,6 +20,8 @@ class User(Base):
     email = Column(Text, nullable=False, unique=True)
     display_name = Column(Text, nullable=False, server_default="")
     password_hash = Column(Text, nullable=False)
+    # Only ever goes up, so deleting a resume does not free a post for reuse.
+    resumes_posted = Column(Integer, nullable=False, server_default="0")
     __table_args__ = (CheckConstraint(func.length(func.trim(email)) > 0),)
 
 
@@ -58,6 +60,20 @@ class Comment(Base):
         Index("ix_comments_resume_created_id", "resume_id", "created_at", "id"),
         Index("ix_comments_author_id", "author_id", "id"),
     )
+
+
+class ReviewCredit(Base):
+    """A resume this member reviewed for someone else; earns them one resume post.
+
+    resume_id has no foreign key on purpose: when the owner deletes the resume it is set
+    to NULL, so the credit stays and a later resume that reuses the id is credited anew.
+    """
+
+    __tablename__ = "review_credits"
+    id = Column(Integer, primary_key=True)
+    reviewer_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    resume_id = Column(Integer)
+    __table_args__ = (UniqueConstraint("reviewer_id", "resume_id"),)  # NULLs never clash
 
 
 class CommentRating(Base):

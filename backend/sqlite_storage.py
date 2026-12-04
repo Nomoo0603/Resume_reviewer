@@ -3,14 +3,14 @@ from pathlib import Path
 import click
 from flask import current_app, g
 from flask.cli import with_appcontext
-from sqlalchemy import create_engine, event, inspect, select, func, delete
+from sqlalchemy import create_engine, event, inspect, select, func, delete, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from backend.fields import normalize_field
-from backend.models import Base, Comment, CommentRating, Resume, User
+from backend.models import Base, Comment, CommentRating, Resume, ReviewCredit, User
 from backend.sqlite_upgrade import SCHEMA_VERSION, backup_db_command, upgrade_db_command
 
 
@@ -136,6 +136,8 @@ def create_resume(user_id, content, target_field, feedback_request):
     try:
         db.add(resume)
         db.flush()
+        # Only ever goes up, so deleting a resume never frees a post.
+        db.execute(update(User).where(User.id == user_id).values(resumes_posted=User.resumes_posted + 1))
         result = resume_data(resume)
         db.commit()
     except Exception:
@@ -199,6 +201,9 @@ def create_comment(resume_id, author_id, content):
     try:
         db.add(comment)
         db.flush()
+        if db.get(Resume, resume_id).user_id != author_id:  # reviewing someone else earns one credit per resume
+            db.execute(insert(ReviewCredit).values(reviewer_id=author_id, resume_id=resume_id)
+                       .on_conflict_do_nothing(index_elements=["reviewer_id", "resume_id"]))
         result = comment_data(comment)
         db.commit()
     except Exception:
@@ -248,6 +253,8 @@ def delete_resume(resume_id):
         resume = db.get(Resume, resume_id)
         if resume is None:
             return False
+        # Reviewers keep their credit, detached so a new resume reusing this id earns its own.
+        db.execute(update(ReviewCredit).where(ReviewCredit.resume_id == resume_id).values(resume_id=None))
         comment_ids = select(Comment.id).where(Comment.resume_id == resume_id)
         db.execute(delete(CommentRating).where(CommentRating.comment_id.in_(comment_ids)))
         db.execute(delete(Comment).where(Comment.resume_id == resume_id))
@@ -303,8 +310,17 @@ def delete_comment(comment_id):
         comment = db.get(Comment, comment_id)
         if comment is None:
             return False
+        resume_id, author_id = comment.resume_id, comment.author_id
         db.execute(delete(CommentRating).where(CommentRating.comment_id == comment_id))
         db.delete(comment)
+        db.flush()
+        # Withdrawing your last comment on a resume gives back its credit.
+        still_reviewed = select(Comment.id).where(
+            Comment.resume_id == resume_id, Comment.author_id == author_id
+        ).exists()
+        db.execute(delete(ReviewCredit).where(
+            ReviewCredit.reviewer_id == author_id, ReviewCredit.resume_id == resume_id, ~still_reviewed,
+        ))
         db.commit()
     except Exception:
         db.rollback()
@@ -414,6 +430,14 @@ def get_reputation(user_id):
 def percent(part, whole):
     """Whole-number percentage, or None when nothing was rated."""
     return round(100 * (part or 0) / whole) if whole else None
+
+
+def review_balance(user_id):
+    """Count resumes this member reviewed for others (once each) and resumes they posted."""
+    db = get_db()
+    given = db.scalar(select(func.count(ReviewCredit.id)).where(ReviewCredit.reviewer_id == user_id))
+    posted = db.scalar(select(User.resumes_posted).where(User.id == user_id))
+    return {"given": given, "posted": posted}
 
 
 def is_ready():

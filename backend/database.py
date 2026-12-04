@@ -111,6 +111,11 @@ def get_reputation(user_id):
     return current_app.extensions["storage"].get_reputation(user_id)
 
 
+def review_balance(user_id):
+    """Return {"given": resumes reviewed for others, "posted": resumes submitted}."""
+    return current_app.extensions["storage"].review_balance(user_id)
+
+
 def is_ready():
     """Return whether the selected storage is available and has the current schema."""
     return current_app.extensions["storage"].is_ready()
