@@ -1,5 +1,8 @@
 """Validate and save feedback from authenticated members."""
 
+import math
+import time
+
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from backend import database
@@ -17,6 +20,28 @@ SECTIONS = (
     ("role_fit", "Fit for the target role", "What a recruiter in this field would look for and miss."),
     ("top_changes", "Top 3 changes, and why", "Number them 1 to 3. Say where each change goes and why it matters."),
 )
+
+# Survey: most people expect about 15 minutes per review; 5 filters out drive-by reviews.
+MIN_REVIEW_SECONDS = 5 * 60
+TARGET_REVIEW_SECONDS = 15 * 60
+DEEP_REVIEW_SECONDS = 30 * 60
+
+
+def review_started(resume_id):
+    """Record (once) when the signed-in reviewer opened this resume, and return it."""
+    return database.start_review(resume_id, g.user["id"], int(time.time()))
+
+
+def timer_context(elapsed):
+    """Template values for the review countdown; locked until the minimum has passed."""
+    return {"elapsed": elapsed, "min_review": MIN_REVIEW_SECONDS, "target_review": TARGET_REVIEW_SECONDS,
+            "locked": elapsed is not None and elapsed < MIN_REVIEW_SECONDS}
+
+
+def review_seconds(resume_id):
+    """Seconds since the signed-in reviewer opened the resume, or None if they never did."""
+    started = database.get_review_start(resume_id, g.user["id"])
+    return None if started is None else int(time.time()) - started
 
 
 def comment_error(content):
@@ -68,17 +93,27 @@ def create(resume_id):
     if resume is None:
         abort(404)
     is_owner = resume["user_id"] == g.user["id"]
-    if is_owner:
+    spent = None
+    if is_owner:  # owner follow-ups are not timed
         content = request.form.get("comment", "")
         error = comment_error(content)
     else:
+        spent = review_seconds(resume_id)
         content, error = review_content(request.form)
+        if error is None and spent is None:
+            error = "Open the resume page and read it before posting a review."
+        elif error is None and spent < MIN_REVIEW_SECONDS:
+            minutes = math.ceil((MIN_REVIEW_SECONDS - spent) / 60)
+            error = (f"Reviews need at least {MIN_REVIEW_SECONDS // 60} minutes. "
+                     f"Take about {minutes} more minute{'s' if minutes > 1 else ''}, then post again.")
     if error is not None:
+        # The draft is kept; an early review also keeps the countdown, with posting still locked.
         return render_template("comment_form.html", resume=resume, content=content or "",
                                error=error, comment_limit=COMMENT_LIMIT, comment=None,
                                sections=None if is_owner else SECTIONS,
-                               section_limit=SECTION_LIMIT, values=request.form), 400
-    comment = database.create_comment(resume_id, g.user["id"], content)
+                               section_limit=SECTION_LIMIT, values=request.form,
+                               **timer_context(spent)), 400
+    comment = database.create_comment(resume_id, g.user["id"], content, spent)
     return redirect(url_for("resumes.detail", resume_id=resume_id,
                             _anchor=f"comment-{comment['id']}"), code=303)
 

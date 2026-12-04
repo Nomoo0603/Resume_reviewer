@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import re
+import time
 from urllib.parse import urlsplit, parse_qs
 import zipfile
 
@@ -11,7 +12,8 @@ from pypdf import PdfReader
 
 from backend import database
 from backend.auth import login_required
-from backend.comments import COMMENT_LIMIT, SECTION_LIMIT, SECTIONS
+from backend.comments import (COMMENT_LIMIT, DEEP_REVIEW_SECONDS, SECTION_LIMIT, SECTIONS,
+                              review_started, timer_context)
 from backend.models import FIELDS
 from backend.fields import normalize_field
 from backend.permissions import require_owner
@@ -163,10 +165,13 @@ def detail(resume_id):
     if resume is None:
         abort(404)
     comments = database.list_comments(resume_id)
+    elapsed = None
+    if g.user["id"] != resume["user_id"]:
+        elapsed = int(time.time()) - review_started(resume_id)
     return render_template("view_resume.html", resume=resume, comments=comments,
                            ratings=database.list_ratings(resume_id),
-                           comment_limit=COMMENT_LIMIT, sections=SECTIONS,
-                           section_limit=SECTION_LIMIT, **list_return_context())
+                           comment_limit=COMMENT_LIMIT, sections=SECTIONS, section_limit=SECTION_LIMIT,
+                           deep_review=DEEP_REVIEW_SECONDS, **timer_context(elapsed), **list_return_context())
 
 
 @bp.route("/resumes/<int:resume_id>/edit", methods=["GET", "POST"])

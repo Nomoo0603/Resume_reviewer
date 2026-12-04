@@ -17,6 +17,7 @@
     <textarea id="comment" name="comment" rows="5" maxlength="{{ comment_limit }}" required>{{ content }}</textarea>
     <p class="note">Up to {{ comment_limit }} characters. All authenticated members can read comments.</p>
     {% endif %}
-    <button type="submit">{{ "Save changes" if comment else "Post comment" }}</button>
+    {% include "review_timer.html" %}
+    <button type="submit"{% if locked %} disabled{% endif %}>{{ "Save changes" if comment else "Post comment" }}</button>
 </form>
 {% endblock %}

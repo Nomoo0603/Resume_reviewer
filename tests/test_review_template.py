@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from backend.app import create_app
 from backend import database, sqlite_storage
@@ -22,6 +23,9 @@ class ReviewTemplateTests(unittest.TestCase):
             self.peer = database.create_user('peer@example.com', 'x', 'Sam')['id']
             self.resume = database.create_resume(self.owner, 'Resume text', 'Research', '')['id']
         self.client = self.app.test_client()
+        timed = mock.patch('backend.comments.review_seconds', return_value=600)  # past the 5-minute minimum (#97)
+        timed.start()
+        self.addCleanup(timed.stop)
 
     def login(self, user_id):
         with self.client.session_transaction() as session:

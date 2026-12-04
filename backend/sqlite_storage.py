@@ -10,8 +10,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from backend.fields import normalize_field
-from backend.models import Base, Comment, CommentRating, Resume, ReviewCredit, User
+from backend.models import Base, Comment, CommentRating, Resume, ReviewCredit, ReviewStart, User
 from backend.sqlite_upgrade import SCHEMA_VERSION, backup_db_command, upgrade_db_command
+from sqlalchemy.dialects.sqlite import insert
 
 
 def configure_connection(connection, connection_record):
@@ -191,19 +192,25 @@ def comment_data(comment):
         "content": comment.content, "created_at": comment.created_at,
         "pushes_exaggeration": comment.pushes_exaggeration,
         "applied": comment.applied,
+        "review_seconds": comment.review_seconds,
     }
 
 
-def create_comment(resume_id, author_id, content):
+def create_comment(resume_id, author_id, content, review_seconds=None):
     """Save a comment atomically; foreign keys require an existing resume and author."""
     db = get_db()
-    comment = Comment(resume_id=resume_id, author_id=author_id, content=content)
+    comment = Comment(resume_id=resume_id, author_id=author_id, content=content,
+                      review_seconds=review_seconds)
     try:
         db.add(comment)
         db.flush()
         if db.get(Resume, resume_id).user_id != author_id:  # reviewing someone else earns one credit per resume
             db.execute(insert(ReviewCredit).values(reviewer_id=author_id, resume_id=resume_id)
                        .on_conflict_do_nothing(index_elements=["reviewer_id", "resume_id"]))
+        if review_seconds is not None:  # same transaction, so a retry cannot post the review twice
+            db.execute(delete(ReviewStart).where(
+                ReviewStart.resume_id == resume_id, ReviewStart.reviewer_id == author_id
+            ))
         result = comment_data(comment)
         db.commit()
     except Exception:
@@ -246,6 +253,28 @@ def update_resume(resume_id, content, target_field, feedback_request):
     return True
 
 
+def start_review(resume_id, reviewer_id, now):
+    """Record the first time this reviewer opened the resume and return that time."""
+    db = get_db()
+    statement = insert(ReviewStart).values(
+        resume_id=resume_id, reviewer_id=reviewer_id, started_at=now
+    ).on_conflict_do_nothing(index_elements=["resume_id", "reviewer_id"])
+    try:
+        db.execute(statement)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return get_review_start(resume_id, reviewer_id)
+
+
+def get_review_start(resume_id, reviewer_id):
+    """Return when this reviewer opened the resume, or None if they have not."""
+    return get_db().scalar(select(ReviewStart.started_at).where(
+        ReviewStart.resume_id == resume_id, ReviewStart.reviewer_id == reviewer_id
+    ))
+
+
 def delete_resume(resume_id):
     """Delete children before their parent in one transaction, preserving foreign keys."""
     db = get_db()
@@ -257,6 +286,7 @@ def delete_resume(resume_id):
         db.execute(update(ReviewCredit).where(ReviewCredit.resume_id == resume_id).values(resume_id=None))
         comment_ids = select(Comment.id).where(Comment.resume_id == resume_id)
         db.execute(delete(CommentRating).where(CommentRating.comment_id.in_(comment_ids)))
+        db.execute(delete(ReviewStart).where(ReviewStart.resume_id == resume_id))
         db.execute(delete(Comment).where(Comment.resume_id == resume_id))
         db.delete(resume)
         db.commit()
