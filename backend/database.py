@@ -19,9 +19,15 @@ def get_user_by_id(user_id):
     return current_app.extensions["storage"].get_user_by_id(user_id)
 
 
-def create_user(email, password_hash, display_name=""):
-    """Save a normalized email and password hash, or return None if duplicate."""
-    return current_app.extensions["storage"].create_user(email, password_hash, display_name)
+def create_user(email, password_hash, display_name="", *, review_fields=()):
+    """Save a normalized email, password hash, display name and review fields, or None if duplicate."""
+    return current_app.extensions["storage"].create_user(email, password_hash, display_name,
+                                                         review_fields=review_fields)
+
+
+def update_review_fields(user_id, review_fields):
+    """Replace the fields this member can review (values already checked against FIELDS)."""
+    return current_app.extensions["storage"].update_review_fields(user_id, review_fields)
 
 
 def create_resume(user_id, content, target_field, feedback_request, share_token=None):
@@ -41,14 +47,18 @@ def get_resume_by_id(resume_id):
     return current_app.extensions["storage"].get_resume_by_id(resume_id)
 
 
-def list_resumes(user_id=None, target_field="", limit=10, offset=0):
-    """Return newest first; match literal field substrings after Python lower()."""
-    return current_app.extensions["storage"].list_resumes(user_id, target_field, limit, offset)
+def list_resumes(user_id=None, target_field="", limit=10, offset=0, preferred_fields=()):
+    """Return newest first, preferred fields first; match field substrings after lower()."""
+    return current_app.extensions["storage"].list_resumes(
+        user_id, target_field, limit, offset, preferred_fields
+    )
 
 
-def create_comment(resume_id, author_id, content):
-    """Save validated comment text and return a plain comment record."""
-    return current_app.extensions["storage"].create_comment(resume_id, author_id, content)
+def create_comment(resume_id, author_id, content, review_seconds=None, line_number=None, line_text=None):
+    """Save validated comment text, with review time and the resume line it is about."""
+    return current_app.extensions["storage"].create_comment(
+        resume_id, author_id, content, review_seconds, line_number, line_text
+    )
 
 
 def list_comments(resume_id):
@@ -69,6 +79,16 @@ def update_resume(resume_id, content, target_field, feedback_request, share_toke
     return current_app.extensions["storage"].update_resume(
         resume_id, content, target_field, feedback_request, share_token
     )
+
+
+def start_review(resume_id, reviewer_id, now):
+    """Record when this reviewer first opened the resume (Unix seconds) and return it."""
+    return current_app.extensions["storage"].start_review(resume_id, reviewer_id, now)
+
+
+def get_review_start(resume_id, reviewer_id):
+    """Return when this reviewer opened the resume, or None."""
+    return current_app.extensions["storage"].get_review_start(resume_id, reviewer_id)
 
 
 def delete_resume(resume_id):
@@ -96,6 +116,11 @@ def save_rating(comment_id, rater_id, helpful):
     return current_app.extensions["storage"].save_rating(comment_id, rater_id, helpful)
 
 
+def save_specificity(comment_id, rater_id, specific):
+    """Save 1 (specific) or 0 (vague) on this owner's existing rating; False if unrated."""
+    return current_app.extensions["storage"].save_specificity(comment_id, rater_id, specific)
+
+
 def delete_rating(comment_id, rater_id):
     """Remove this owner's rating after permission checks; absence is harmless."""
     return current_app.extensions["storage"].delete_rating(comment_id, rater_id)
@@ -107,13 +132,18 @@ def mark_applied(comment_id, applied):
 
 
 def list_ratings(resume_id):
-    """Return eligible owner ratings as a dictionary of comment ID to 0 or 1."""
+    """Map comment ID to {"helpful": 0 or 1, "specific": 0, 1 or None} for eligible ratings."""
     return current_app.extensions["storage"].list_ratings(resume_id)
 
 
 def get_reputation(user_id):
-    """Return helpful, total, percentage (None if unrated) and applied-suggestion count."""
+    """Return helpful and specific counts and percentages (None if unrated) and applied count."""
     return current_app.extensions["storage"].get_reputation(user_id)
+
+
+def review_balance(user_id):
+    """Return {"given": resumes reviewed for others, "posted": resumes submitted}."""
+    return current_app.extensions["storage"].review_balance(user_id)
 
 
 def is_ready():
