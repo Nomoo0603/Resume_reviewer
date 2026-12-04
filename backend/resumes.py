@@ -1,11 +1,18 @@
 """Validate resume submissions and serve pages for authenticated members."""
 
+from io import BytesIO
+from urllib.parse import urlsplit, parse_qs
+import zipfile
+
+from docx import Document
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from pypdf import PdfReader
 
 from backend import database
 from backend.auth import login_required
 from backend.comments import COMMENT_LIMIT
 from backend.models import FIELDS
+from backend.fields import normalize_field
 from backend.permissions import require_owner
 
 bp = Blueprint("resumes", __name__)
@@ -27,10 +34,57 @@ def submission_error(content, target_field, feedback_request):
     return None
 
 
+MAX_PDF_PAGES = 10
+MAX_DOCX_UNZIPPED = 10 * 1024 * 1024
+MAX_PAGE_CONTENT = 1024 * 1024  # a text-heavy resume page is well under 100 KB
+
+
+def file_text(upload):
+    """Extract plain text, checking page and unpacked-size limits before parsing."""
+    data = BytesIO(upload.read())
+    name = upload.filename.lower()
+    if name.endswith(".pdf"):
+        reader = PdfReader(data)
+        if len(reader.pages) > MAX_PDF_PAGES:
+            return None
+        text = ""
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is not None and len(contents.get_data()) > MAX_PAGE_CONTENT:
+                return None
+            text += (page.extract_text() or "") + "\n"
+            if len(text.strip()) > RESUME_LIMIT:
+                break  # already too long; submission_error reports it
+        return text.strip()
+    if name.endswith(".docx"):
+        with zipfile.ZipFile(data) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > MAX_DOCX_UNZIPPED:
+                return None
+        return "\n".join(paragraph.text for paragraph in Document(data).paragraphs).strip()
+    return None
+
+
+def submitted_content():
+    """Use an uploaded file when one was chosen, else the pasted text; None if unreadable.
+
+    The file is only read in memory. Only the extracted text is saved, never the file.
+    """
+    upload = request.files.get("resume_file")
+    if upload is None or not upload.filename:
+        return request.form.get("resume", "")
+    try:
+        return file_text(upload)
+    except Exception:  # pypdf and python-docx raise many error types for corrupt or encrypted files
+        return None
+
+
+UNREADABLE_FILE = "Upload a readable .pdf or .docx file, or paste your resume as text."
+
+
 def submission_form(content="", target_field="", feedback_request="", error=None, resume=None):
     """Keep form values and limits together for initial display and errors."""
     return render_template(
-        "submit_resume.html", content=content, target_field=target_field,
+        "submit_resume.html", content=content, target_field=normalize_field(target_field) or target_field,
         feedback_request=feedback_request, error=error, resume=resume,
         resume_limit=RESUME_LIMIT, fields=FIELDS, feedback_limit=FEEDBACK_LIMIT,
     )
@@ -47,9 +101,11 @@ def new():
 @login_required
 def create():
     """Save text under the signed-in user's ID and open its detail page."""
-    content = request.form.get("resume", "")
-    target_field = request.form.get("target_field", "")
+    content = submitted_content()
+    target_field = normalize_field(request.form.get("target_field", "")) or ""
     feedback_request = request.form.get("feedback_request", "")
+    if content is None:
+        return submission_form(request.form.get("resume", ""), target_field, feedback_request, UNREADABLE_FILE), 400
     error = submission_error(content, target_field, feedback_request)
     if error is not None:
         return submission_form(content, target_field, feedback_request, error), 400
@@ -69,7 +125,7 @@ def detail(resume_id):
     comments = database.list_comments(resume_id)
     return render_template("view_resume.html", resume=resume, comments=comments,
                            ratings=database.list_ratings(resume_id),
-                           comment_limit=COMMENT_LIMIT)
+                           comment_limit=COMMENT_LIMIT, **list_return_context())
 
 
 @bp.route("/resumes/<int:resume_id>/edit", methods=["GET", "POST"])
@@ -81,9 +137,11 @@ def edit(resume_id):
         abort(404)
     require_owner(resume["user_id"])
     if request.method == "POST":
-        content = request.form.get("resume", "")
-        target_field = request.form.get("target_field", "")
+        content = submitted_content()
+        target_field = normalize_field(request.form.get("target_field", "")) or ""
         feedback_request = request.form.get("feedback_request", "")
+        if content is None:
+            return submission_form(request.form.get("resume", ""), target_field, feedback_request, UNREADABLE_FILE, resume), 400
         error = submission_error(content, target_field, feedback_request)
         if error is not None:
             return submission_form(content, target_field, feedback_request, error, resume), 400
@@ -119,10 +177,11 @@ def resume_list(user_id=None):
     if page < 1 or page > MAX_PAGE:
         abort(400)
     target_field = request.args.get("field", "").strip()
-    if target_field and target_field not in FIELDS:
-        abort(400)
-    # ponytail: storage still matches by substring, so résumés saved before the
-    # dropdown existed (free text like "Software Engineering intern") still show up.
+    if target_field:
+        target_field = normalize_field(target_field)
+        if target_field is None:
+            abort(400)
+    # Storage normalizes known legacy labels before filtering and pagination.
     # One extra row tells us whether a next page exists without counting all rows.
     # Soft match: on the community feed, resumes in the member's review fields come first.
     preferred = g.user["review_fields"] if user_id is None and not target_field else []
@@ -130,6 +189,8 @@ def resume_list(user_id=None):
                                     preferred)
     if page > 1 and not records:
         abort(404)
+    for record in records:  # the card label uses the same category as the ordering
+        record["in_your_fields"] = normalize_field(record["target_field"] or "") in preferred
     return render_template(
         "resume_list.html", resumes=records[:PAGE_SIZE], has_next=len(records) > PAGE_SIZE,
         page=page, target_field=target_field, is_mine=user_id is not None,
@@ -149,3 +210,27 @@ def feed():
 def mine():
     """Show only submissions owned by the signed-in user."""
     return resume_list(g.user["id"])
+
+
+def list_return_context():
+    """Rebuild Back destinations from known list routes and bounded parameters."""
+    fallback = {"back_url": url_for("resumes.feed"), "back_label": "Back to Browse"}
+    value = request.args.get("return_to", "")
+    try:
+        parts = urlsplit(value)
+        if parts.scheme or parts.netloc or parts.fragment or parts.path not in ("/resumes", "/my-resumes"):
+            return fallback
+        query = parse_qs(parts.query)
+        page = int(query.get("page", ["1"])[0])
+        field = query.get("field", [""])[0]
+        if not 1 <= page <= MAX_PAGE:
+            return fallback
+        if field:
+            field = normalize_field(field)
+            if field is None:
+                return fallback
+    except ValueError:
+        return fallback
+    endpoint = "resumes.mine" if parts.path == "/my-resumes" else "resumes.feed"
+    return {"back_url": url_for(endpoint, page=page, field=field),
+            "back_label": "Back to My Résumés" if endpoint == "resumes.mine" else "Back to Browse"}
