@@ -158,11 +158,11 @@ def account():
     if request.method == "POST":
         display_name = request.form.get("display_name", "").strip()
         if not valid_display_name(display_name):
-            return render_template("account.html", fields=FIELDS, chosen=g.user["review_fields"], error="Use a display name with 1 to 80 characters, without @ or control characters."), 400
+            return render_template("account.html", balance=database.review_balance(g.user["id"]), fields=FIELDS, chosen=g.user["review_fields"], error="Use a display name with 1 to 80 characters, without @ or control characters."), 400
         database.update_display_name(g.user["id"], display_name)
         flash("Display name updated.")
         return redirect(url_for("auth.account"), code=303)
-    return render_template("account.html", fields=FIELDS, chosen=g.user["review_fields"])
+    return render_template("account.html", balance=database.review_balance(g.user["id"]), fields=FIELDS, chosen=g.user["review_fields"])
 
 
 @bp.post("/account/fields")
