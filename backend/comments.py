@@ -23,6 +23,12 @@ def review_started(resume_id):
     return database.start_review(resume_id, g.user["id"], int(time.time()))
 
 
+def timer_context(elapsed):
+    """Template values for the review countdown; locked until the minimum has passed."""
+    return {"elapsed": elapsed, "min_review": MIN_REVIEW_SECONDS, "target_review": TARGET_REVIEW_SECONDS,
+            "locked": elapsed is not None and elapsed < MIN_REVIEW_SECONDS}
+
+
 def review_seconds(resume_id):
     """Seconds since the signed-in reviewer opened the resume, or None if they never did."""
     started = database.get_review_start(resume_id, g.user["id"])
@@ -55,11 +61,11 @@ def create(resume_id):
             error = (f"Reviews need at least {MIN_REVIEW_SECONDS // 60} minutes. "
                      f"Take about {minutes} more minute{'s' if minutes > 1 else ''}, then post again.")
     if error is not None:
+        # An early review keeps its draft and the countdown, with posting still locked.
         return render_template("comment_form.html", resume=resume, content=content,
-                               error=error, comment_limit=COMMENT_LIMIT, comment=None), 400
+                               error=error, comment_limit=COMMENT_LIMIT, comment=None,
+                               **timer_context(spent)), 400
     comment = database.create_comment(resume_id, g.user["id"], content, spent)
-    if spent is not None:
-        database.finish_review(resume_id, g.user["id"])
     return redirect(url_for("resumes.detail", resume_id=resume_id,
                             _anchor=f"comment-{comment['id']}"), code=303)
 
