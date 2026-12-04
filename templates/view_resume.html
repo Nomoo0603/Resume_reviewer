@@ -41,7 +41,9 @@
                     <p>✓ The owner applied this advice.</p>
                     {% endif %}
                     {% if comment.id in ratings %}
-                    <p>Owner rated this {{ "helpful" if ratings[comment.id] else "not helpful" }}.</p>
+                    {% set rating = ratings[comment.id] %}
+                    <p>Owner rated this {{ "helpful" if rating.helpful else "not helpful" }}
+                        {%- if rating.specific is not none %} and {{ "specific" if rating.specific else "vague" }}{% endif %}.</p>
                     {% endif %}
                     {% if comment.pushes_exaggeration %}
                     <p class="flag">⚠ The owner says this advice pushes them to exaggerate.</p>
@@ -70,6 +72,12 @@
                         {% endif %}
                     </form>
                     {% if comment.id in ratings %}
+                    <form method="post" action="{{ url_for('ratings.specificity', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <p class="note">Did it point to specific lines and changes?</p>
+                        <button type="submit" name="specific" value="1">Specific</button>
+                        <button type="submit" name="specific" value="0">Vague</button>
+                    </form>
                     <form method="post" action="{{ url_for('ratings.delete', comment_id=comment.id) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit">Remove rating</button>
