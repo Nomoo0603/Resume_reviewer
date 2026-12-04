@@ -10,7 +10,7 @@ from pypdf import PdfReader
 
 from backend import database
 from backend.auth import login_required
-from backend.comments import COMMENT_LIMIT, SECTION_LIMIT, SECTIONS
+from backend.comments import COMMENT_LIMIT, SECTION_LIMIT, SECTIONS, review_sections
 from backend.models import FIELDS
 from backend.fields import normalize_field
 from backend.permissions import require_owner
@@ -123,7 +123,13 @@ def detail(resume_id):
     if resume is None:
         abort(404)
     comments = database.list_comments(resume_id)
-    return render_template("view_resume.html", resume=resume, comments=comments,
+    # Peer reviews still in template shape, for the side-by-side comparison.
+    reviews = []
+    for comment in comments:
+        parts = review_sections(comment["content"])
+        if parts is not None and comment["author_id"] != resume["user_id"]:
+            reviews.append({"comment": comment, "parts": parts})
+    return render_template("view_resume.html", resume=resume, comments=comments, reviews=reviews,
                            ratings=database.list_ratings(resume_id),
                            comment_limit=COMMENT_LIMIT, sections=SECTIONS,
                            section_limit=SECTION_LIMIT, **list_return_context())
