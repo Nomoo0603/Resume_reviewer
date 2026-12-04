@@ -5,6 +5,12 @@ from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
 
+# The choices for Resume.target_field.
+FIELDS = (
+    "Software engineering", "Data science", "Product management", "Design (UX/UI)",
+    "Finance", "Consulting", "Marketing", "Research", "Other",
+)
+
 
 class User(Base):
     """An account identified by its email address."""
@@ -12,6 +18,7 @@ class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
     email = Column(Text, nullable=False, unique=True)
+    display_name = Column(Text, nullable=False, server_default="")
     password_hash = Column(Text, nullable=False)
     # Only ever goes up, so deleting a resume does not free a post for reuse.
     resumes_posted = Column(Integer, nullable=False, server_default="0")
@@ -41,8 +48,11 @@ class Comment(Base):
     __tablename__ = "comments"
     id = Column(Integer, primary_key=True)
     resume_id = Column(Integer, ForeignKey("resumes.id"), nullable=False)
+    applied = Column(Integer, nullable=False, server_default="0")  # owner used this advice
     author_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
+    # Set by the resume owner when advice pushes them to exaggerate or invent results.
+    pushes_exaggeration = Column(Integer, nullable=False, server_default="0")
     created_at = Column(Text, nullable=False, server_default=func.current_timestamp())
     __table_args__ = (
         CheckConstraint(func.length(func.trim(content)) > 0),
@@ -55,15 +65,15 @@ class Comment(Base):
 class ReviewCredit(Base):
     """A resume this member reviewed for someone else; earns them one resume post.
 
-    resume_id has no foreign key on purpose: the credit stays when the owner later
-    deletes the resume (and with it the review).
+    resume_id has no foreign key on purpose: when the owner deletes the resume it is set
+    to NULL, so the credit stays and a later resume that reuses the id is credited anew.
     """
 
     __tablename__ = "review_credits"
     id = Column(Integer, primary_key=True)
     reviewer_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    resume_id = Column(Integer, nullable=False)
-    __table_args__ = (UniqueConstraint("reviewer_id", "resume_id"),)
+    resume_id = Column(Integer)
+    __table_args__ = (UniqueConstraint("reviewer_id", "resume_id"),)  # NULLs never clash
 
 
 class CommentRating(Base):
