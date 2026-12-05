@@ -70,9 +70,12 @@ class FeedbackClient:
     def delete_resume(self, resume_id):
         return self.request("DELETE", f"/api/resumes/{resume_id}")["changed"]
 
-    def create_comment(self, resume_id, author_id, content, review_seconds=None):
+    def create_comment(self, resume_id, author_id, content, review_seconds=None, line_number=None, line_text=None):
         # The service reads its own review timer when it saves the comment.
-        return self.request("POST", f"/api/resumes/{resume_id}/comments", {"content": content})
+        fields = {"content": content}
+        if line_number is not None:
+            fields.update(line_number=line_number, line_text=line_text)
+        return self.request("POST", f"/api/resumes/{resume_id}/comments", fields)
 
     def list_comments(self, resume_id):
         return self.request("GET", f"/api/resumes/{resume_id}/comments")

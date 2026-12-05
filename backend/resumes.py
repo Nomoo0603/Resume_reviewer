@@ -13,6 +13,8 @@ from backend.comments import (
     DEEP_REVIEW_SECONDS,
     SECTION_LIMIT,
     SECTIONS,
+    line_count,
+    resume_version,
     review_sections,
     review_started,
     timer_context,
@@ -145,6 +147,7 @@ def detail(resume_id):
     return render_template("view_resume.html", resume=resume, comments=comments, reviews=reviews,
                            ratings=database.list_ratings(resume_id),
                            comment_limit=COMMENT_LIMIT, sections=SECTIONS, section_limit=SECTION_LIMIT,
+                           line_count=line_count(resume), version=resume_version(resume),
                            deep_review=DEEP_REVIEW_SECONDS, **timer_context(elapsed), **list_return_context())
 
 
