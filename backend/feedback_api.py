@@ -127,9 +127,11 @@ def create_app(config=None):
         mine = request.args.get("mine", "0")
         if not 1 <= limit <= PAGE_SIZE + 1 or not 0 <= offset < MAX_PAGE * PAGE_SIZE:
             abort(400)
-        if (field and field not in FIELDS) or mine not in ("0", "1"):
+        preferred = request.args.get("preferred", "0")
+        if (field and field not in FIELDS) or mine not in ("0", "1") or preferred not in ("0", "1"):
             abort(400)
-        return jsonify(database.list_resumes(g.user["id"] if mine == "1" else None, field, limit, offset))
+        fields = g.user["review_fields"] if preferred == "1" else ()
+        return jsonify(database.list_resumes(g.user["id"] if mine == "1" else None, field, limit, offset, fields))
 
     @app.route("/api/resumes/<int:resume_id>", methods=["GET", "PATCH", "DELETE"])
     def resume(resume_id):
