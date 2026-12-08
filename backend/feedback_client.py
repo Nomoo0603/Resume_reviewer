@@ -69,6 +69,10 @@ class FeedbackClient:
                                field=target_field, limit=limit, offset=offset, preferred=int(bool(preferred_fields))))
         return self.request("GET", "/api/resumes?" + query)
 
+    def replace_share_link(self, resume_id, owner_id):
+        # The service obtains the owner ID from the authenticated request.
+        return self.request("POST", f"/api/resumes/{resume_id}/share-link")["changed"]
+
     def update_resume(self, resume_id, content, target_field, feedback_request, share_token=...):
         fields = dict(content=content, target_field=target_field, feedback_request=feedback_request)
         if share_token is not ...:

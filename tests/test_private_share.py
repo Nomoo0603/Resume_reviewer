@@ -2,6 +2,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from backend.app import create_app
@@ -59,6 +60,37 @@ class PrivateShareTests(unittest.TestCase):
         self.assertFalse(self.in_browse())
         with self.app.app_context():
             self.assertIsNone(database.get_resume_by_token('tok-1'))
+
+    def test_replace_link_preserves_an_overlapping_edit(self):
+        with self.app.app_context():
+            snapshot = database.get_resume_by_id(self.resume)
+            database.update_resume(self.resume, 'Edited draft', 'Finance', 'Check my projects')
+
+        # The link request read the original résumé before the edit committed.
+        with patch.object(database, 'get_resume_by_id', return_value=snapshot):
+            response = self.as_owner().post(f'/resumes/{self.resume}/share-link')
+        self.assertEqual(response.status_code, 303)
+        with self.app.app_context():
+            saved = database.get_resume_by_id(self.resume)
+            self.assertEqual(saved['content'], 'Edited draft')
+            self.assertEqual(saved['target_field'], 'Finance')
+            self.assertEqual(saved['feedback_request'], 'Check my projects')
+            self.assertIsNone(database.get_resume_by_token('tok-1'))
+            self.assertTrue(saved['share_token'])
+
+    def test_overlapping_private_edit_keeps_the_replacement_link(self):
+        with self.app.app_context():
+            snapshot = database.get_resume_by_id(self.resume)
+        client = self.as_owner()
+        client.post(f'/resumes/{self.resume}/share-link')
+        new_token = self.token()
+
+        # The edit request already read the résumé before the link was replaced.
+        with patch.object(database, 'get_resume_by_id', return_value=snapshot):
+            response = client.post(f'/resumes/{self.resume}/edit', data={
+                'resume': 'Edited draft', 'target_field': 'Finance', 'private': '1'})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(self.token(), new_token)
 
     def test_new_member_lands_on_the_invite_after_signup(self):
         client = self.app.test_client()

@@ -163,6 +163,12 @@ def create_app(config=None):
         content, field, feedback, privacy = resume_fields()
         return {"changed": database.update_resume(resume_id, content, field, feedback, **privacy)}
 
+    @app.post("/api/resumes/<int:resume_id>/share-link")
+    def replace_share_link(resume_id):
+        record = existing_resume(resume_id)
+        require_owner(record["user_id"])
+        return {"changed": database.replace_share_link(resume_id, g.user["id"])}
+
     @app.post("/api/shared-resume")
     def shared_resume():
         token, = json_fields("token")

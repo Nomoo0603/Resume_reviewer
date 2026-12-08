@@ -1,4 +1,5 @@
 """Implement storage operations using SQLite or Postgres with SQLAlchemy."""
+import secrets
 from pathlib import Path
 from datetime import datetime, timezone
 import click
@@ -297,6 +298,20 @@ def list_comments(resume_id):
 def get_comment_by_id(comment_id):
     """Find a comment by primary key and return a plain record."""
     return comment_data(get_db().get(Comment, comment_id))
+
+
+def replace_share_link(resume_id, owner_id):
+    """Rotate only the token, preserving edits made by other requests."""
+    db = get_db()
+    try:
+        result = db.execute(update(Resume).where(
+            Resume.id == resume_id, Resume.user_id == owner_id, Resume.share_token.is_not(None)
+        ).values(share_token=secrets.token_urlsafe(16)))
+        db.commit()
+        return result.rowcount == 1
+    except Exception:
+        db.rollback()
+        raise
 
 
 def update_resume(resume_id, content, target_field, feedback_request, share_token=...):

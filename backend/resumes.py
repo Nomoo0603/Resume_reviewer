@@ -184,7 +184,9 @@ def edit(resume_id):
             return submission_form(content, target_field, feedback_request, error, resume), 400
         privacy = {}
         if "private" in request.form:
-            privacy["share_token"] = chosen_share_token(resume["share_token"])
+            token = chosen_share_token(resume["share_token"])
+            if token != resume["share_token"]:
+                privacy["share_token"] = token
         changed = database.update_resume(resume_id, redact(content), redact(target_field.strip()),
                                          redact(feedback_request), **privacy)
         if not changed:
@@ -203,10 +205,8 @@ def replace_share_link(resume_id):
     if resume is None:
         abort(404)
     require_owner(resume["user_id"])
-    if resume["share_token"] is None:
+    if not database.replace_share_link(resume_id, g.user["id"]):
         abort(400)
-    database.update_resume(resume_id, resume["content"], resume["target_field"],
-                           resume["feedback_request"], share_token=secrets.token_urlsafe(16))
     flash("New share link created. The old link no longer works.")
     return redirect(url_for("resumes.detail", resume_id=resume_id), code=303)
 

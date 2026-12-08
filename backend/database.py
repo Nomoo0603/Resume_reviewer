@@ -75,6 +75,11 @@ def get_comment_by_id(comment_id):
     return current_app.extensions["feedback"].get_comment_by_id(comment_id)
 
 
+def replace_share_link(resume_id, owner_id):
+    """Replace the link only while the owner's résumé is private."""
+    return current_app.extensions["feedback"].replace_share_link(resume_id, owner_id)
+
+
 def update_resume(resume_id, content, target_field, feedback_request, share_token=...):
     """Update validated fields after an ownership check.
 
