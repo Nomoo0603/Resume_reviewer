@@ -64,6 +64,19 @@ class FeedbackAPITests(unittest.TestCase):
         self.assertEqual(self.call('PATCH', path, {**self.fields, 'content': 'Updated text'}).status_code, 200)
         self.assertEqual(self.call('GET', path).json['content'], 'Updated text')
 
+    def test_only_the_owner_can_replace_a_private_link(self):
+        resume = self.resume()
+        path = f'/api/resumes/{resume["id"]}'
+        self.assertFalse(self.call('POST', path + '/share-link').json['changed'])
+        self.call('PATCH', path, {**self.fields, 'share_token': 'original'})
+        denied = self.call('POST', path + '/share-link', user=self.peer)
+        self.assertEqual(denied.status_code, 404)
+        self.assertTrue(self.call('POST', path + '/share-link').json['changed'])
+        updated = self.call('GET', path).json
+        self.assertTrue(updated['share_token'])
+        self.assertNotEqual(updated['share_token'], 'original')
+        self.assertEqual(updated['content'], resume['content'])
+
     def test_comments_ratings_names_and_deletion(self):
         resume = self.resume()
         path = f'/api/resumes/{resume["id"]}'
