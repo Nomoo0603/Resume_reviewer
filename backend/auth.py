@@ -4,12 +4,13 @@ import unicodedata
 
 from email_validator import EmailNotValidError, validate_email
 from functools import wraps
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 from flask import Blueprint, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend import database
+from backend.models import FIELDS
 
 bp = Blueprint("auth", __name__)
 
@@ -20,6 +21,12 @@ def normalize_email(value):
     return address.normalized.lower()
 
 
+def chosen_fields(form):
+    """Keep only known fields from the checkboxes, in list order."""
+    picked = set(form.getlist("review_fields"))
+    return [field for field in FIELDS if field in picked]
+
+
 @bp.route("/register", methods=["GET", "POST"])
 def register():
     """Create an account after validating the email and password."""
@@ -27,6 +34,7 @@ def register():
     display_name = ""
     error = None
     status = 200
+    next_url = safe_next(request.args["next"]) if request.args.get("next") else None
     if request.method == "POST":
         email = request.form.get("email", "").strip()
         password = request.form.get("password", "")
@@ -44,16 +52,18 @@ def register():
 
         if error is None:
             password_hash = generate_password_hash(password)
-            user = database.create_user(email, password_hash, display_name)
+            user = database.create_user(email, password_hash, display_name,
+                                        review_fields=chosen_fields(request.form))
             if user is None:
                 error = "That email is already registered."
                 status = 409
             else:
                 flash("Your account is ready.", "success")
-                return redirect(url_for("auth.login"), code=303)
+                return redirect(url_for("auth.login", next=next_url), code=303)
         if status == 200:
             status = 400
-    return render_template("register.html", email=email, display_name=display_name, error=error), status
+    return render_template("register.html", email=email, display_name=display_name, error=error,
+                           next_url=next_url, fields=FIELDS, chosen=chosen_fields(request.form)), status
 
 
 @bp.before_app_request
@@ -74,24 +84,29 @@ def login_required(view):
     @wraps(view)
     def protected_view(*args, **kwargs):
         if g.user is None:
-            return redirect(url_for("auth.login", next=request.path))
+            return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
         return view(*args, **kwargs)
     return protected_view
 
 
 def safe_next(value):
     """Accept only a local absolute path for the post-login redirect."""
+    decoded = value
+    for _ in range(3):
+        decoded = unquote(decoded)
+    if decoded.startswith("//") or "\\" in decoded or any(ord(c) < 32 or ord(c) == 127 for c in decoded):
+        return url_for("resumes.feed")
     if not value.startswith("/") or value.startswith("//") or "\\" in value:
-        return url_for("auth.account")
+        return url_for("resumes.feed")
     for character in value:
         if ord(character) < 32 or ord(character) == 127:
-            return url_for("auth.account")
+            return url_for("resumes.feed")
     try:
         parts = urlsplit(value)
     except ValueError:
-        return url_for("auth.account")
+        return url_for("resumes.feed")
     if parts.scheme or parts.netloc:
-        return url_for("auth.account")
+        return url_for("resumes.feed")
     return value
 
 
@@ -144,11 +159,20 @@ def account():
     if request.method == "POST":
         display_name = request.form.get("display_name", "").strip()
         if not valid_display_name(display_name):
-            return render_template("account.html", error="Use a display name with 1 to 80 characters, without @ or control characters."), 400
+            return render_template("account.html", balance=database.review_balance(g.user["id"]), fields=FIELDS, chosen=g.user["review_fields"], error="Use a display name with 1 to 80 characters, without @ or control characters."), 400
         database.update_display_name(g.user["id"], display_name)
         flash("Display name updated.")
         return redirect(url_for("auth.account"), code=303)
-    return render_template("account.html")
+    return render_template("account.html", balance=database.review_balance(g.user["id"]), fields=FIELDS, chosen=g.user["review_fields"])
+
+
+@bp.post("/account/fields")
+@login_required
+def review_fields():
+    """Save the fields the signed-in member can review."""
+    database.update_review_fields(g.user["id"], chosen_fields(request.form))
+    flash("Your review fields were saved.")
+    return redirect(url_for("auth.account"), code=303)
 
 
 @bp.get("/")
@@ -156,4 +180,4 @@ def index():
     """Send users to the appropriate starting page."""
     if g.user is None:
         return redirect(url_for("auth.login"))
-    return redirect(url_for("auth.account"))
+    return redirect(url_for("resumes.feed"))

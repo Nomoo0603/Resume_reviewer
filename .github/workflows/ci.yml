@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      dockerfile: ${{ steps.source.outputs.dockerfile }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: resume_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d resume_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: ""
+      FEEDBACK_API_URL: ""
+      FEEDBACK_API_KEY: ""
+      TEST_POSTGRES_URL: postgresql+psycopg://ci:ci@localhost:5432/resume_ci
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check whether this branch has Docker packaging
+        id: source
+        run: |
+          if test -f Dockerfile; then
+            echo "dockerfile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerfile=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run the test suite
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+  docker:
+    name: Docker build
+    needs: tests
+    if: needs.tests.outputs.dockerfile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the application image
+        run: docker build --tag resume-reviewer:ci .
+      - name: Verify Compose restart and recovery on manual runs
+        if: github.event_name == 'workflow_dispatch' && hashFiles('compose.yaml') != ''
+        run: |
+          set -euo pipefail
+          python3 scripts/setup_docker_env.py
+          docker compose build
+          docker compose up -d --wait db
+          docker compose run --rm --no-deps feedback python -m scripts.initialize_services
+          docker compose up -d --wait
+          python3 scripts/check_services.py create --state "$RUNNER_TEMP/demo.json"
+          docker compose up -d --force-recreate --wait
+          python3 scripts/check_services.py verify --state "$RUNNER_TEMP/demo.json"
+          docker compose exec -T db pg_dump -U resume -d resume_reviewer -Fc > "$RUNNER_TEMP/demo.dump"
+          docker compose -p recovery up -d --wait db
+          docker compose -p recovery exec -T db pg_restore -U resume -d resume_reviewer --exit-on-error --single-transaction < "$RUNNER_TEMP/demo.dump"
+          docker compose -p recovery run --build --rm --no-deps web python -m flask --app app upgrade-postgres
+          APP_PORT=5002 docker compose -p recovery up -d --build --wait
+          python3 scripts/check_services.py verify --url http://localhost:5002 --state "$RUNNER_TEMP/demo.json"

@@ -4,10 +4,22 @@
 {% block content %}
 <div class="resume-review">
     <header class="page-heading"><div>
-        <p><a class="back-link" href="{{ url_for('resumes.feed') }}">Back to browse</a></p>
+        <p><a class="back-link" href="{{ back_url }}">{{ back_label }}</a></p>
         <h1>{{ resume.target_field or "Review Resume" }}</h1>
         <p>Submitted <time title="{{ resume.created_at }} UTC">{{ resume.created_at | readable_date }}</time></p>
         <p>{{ "Peer feedback received" if resume.has_peer_feedback else "Awaiting peer feedback" }}</p>
+        {% if resume.share_token %}
+        <p>Private: hidden from Browse.</p>
+        {% if g.user.id == resume.user_id %}
+        <label for="share-link">Share link (send it to people you want feedback from)</label>
+        <input id="share-link" readonly value="{{ url_for('resumes.shared', token=resume.share_token, _external=True) }}">
+        <form method="post" action="{{ url_for('resumes.replace_share_link', resume_id=resume.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit">Replace link</button>
+            <span class="note">Stays private; people with the old link lose access.</span>
+        </form>
+        {% endif %}
+        {% endif %}
     </div></header>
 
     <div class="review-grid">
@@ -19,13 +31,15 @@
         {% endif %}
         <h2 id="resume-heading">Resume</h2>
         <!-- Jinja escapes user text; CSS preserves line breaks. -->
-        <div class="resume-text">{{ resume.content }}</div>
+        {% set resume_lines = resume.content.splitlines() or [""] %}
+        <ol class="resume-text resume-lines">
+            {% for line in resume_lines %}
+            <li id="line-{{ loop.index }}">{{ line }}</li>
+            {% endfor %}
+        </ol>
         {% if g.user.id == resume.user_id %}
         <p><a href="{{ url_for('resumes.edit', resume_id=resume.id) }}">Edit resume</a></p>
-        <form method="post" action="{{ url_for('resumes.delete', resume_id=resume.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit">Delete resume and its comments</button>
-        </form>
+        <p><a class="button-danger" href="{{ url_for('resumes.confirm_delete', resume_id=resume.id) }}">Delete résumé</a></p>
         {% endif %}
     </section>
 
@@ -38,20 +52,43 @@
             <li>
                 <article class="comment" id="comment-{{ comment.id }}">
                     <p class="comment-author"><a href="{{ url_for('ratings.reviewer', user_id=comment.author_id) }}">{{ comment.author_display_name }}</a> <span class="note">(reviewer #{{ comment.author_id }})</span>{% if comment.author_id == resume.user_id %} <span class="owner-badge">Owner</span>{% endif %}
-                        — <time title="{{ comment.created_at }} UTC">{{ comment.created_at | readable_date }}</time></p>
+                        — <time title="{{ comment.created_at }} UTC">{{ comment.created_at | readable_date }}</time>
+                        {% if comment.line_number %}·
+                        {% if comment.line_text is none %}
+                        <span class="note">Originally on line {{ comment.line_number }}</span>
+                        {% elif 1 <= comment.line_number <= resume_lines|length and resume_lines[comment.line_number - 1] == comment.line_text %}
+                        <a href="#line-{{ comment.line_number }}">On line {{ comment.line_number }}</a>
+                        {% else %}
+                        <span class="note">Was about line {{ comment.line_number }}, which has changed since: “{{ comment.line_text }}”</span>
+                        {% endif %}{% endif %}</p>
+                    {% if comment.review_seconds and comment.review_seconds >= deep_review %}
+                    <p class="badge">Deep review ({{ deep_review // 60 }}+ minutes)</p>
+                    {% endif %}
                     <div class="comment-text">{{ comment.content }}</div>
+                    {% if comment.applied %}
+                    <p>✓ The owner applied this advice.</p>
+                    {% endif %}
                     {% if comment.id in ratings %}
-                    <p>Owner rated this {{ "helpful" if ratings[comment.id] else "not helpful" }}.</p>
+                    {% set rating = ratings[comment.id] %}
+                    <p>Owner rated this {{ "helpful" if rating.helpful else "not helpful" }}
+                        {%- if rating.specific is not none %} and {{ "specific" if rating.specific else "vague" }}{% endif %}.</p>
                     {% endif %}
                     {% if comment.pushes_exaggeration %}
                     <p class="flag">⚠ The owner says this advice pushes them to exaggerate.</p>
                     {% endif %}
                     {% if g.user.id == resume.user_id and comment.author_id != resume.user_id %}
+                    {# The chosen option is filled, marked with a check and announced with aria-pressed;
+                       options that are not chosen use the outlined secondary style. #}
+                    {% set current = ratings[comment.id] if comment.id in ratings else none %}
+                    {% set is_helpful = current is not none and current.helpful %}
+                    {% set is_not_helpful = current is not none and not current.helpful %}
                     <form method="post" action="{{ url_for('ratings.save', comment_id=comment.id) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <p class="note">Was this feedback useful to you?</p>
-                        <button type="submit" name="helpful" value="1">Helpful</button>
-                        <button type="submit" name="helpful" value="0">Not helpful</button>
+                        <button type="submit" name="helpful" value="1"{% if not is_helpful %} class="secondary-action"{% endif %}
+                                aria-pressed="{{ 'true' if is_helpful else 'false' }}">{% if is_helpful %}✓ {% endif %}Helpful</button>
+                        <button type="submit" name="helpful" value="0"{% if not is_not_helpful %} class="secondary-action"{% endif %}
+                                aria-pressed="{{ 'true' if is_not_helpful else 'false' }}">{% if is_not_helpful %}✓ {% endif %}Not helpful</button>
                     </form>
                     <form method="post" action="{{ url_for('ratings.exaggeration', comment_id=comment.id) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -61,7 +98,25 @@
                         <button type="submit" name="flagged" value="1">This pushes me to exaggerate</button>
                         {% endif %}
                     </form>
+                    <form method="post" action="{{ url_for('ratings.applied', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        {% if comment.applied %}
+                        <button type="submit" name="applied" value="0">Undo "I used this"</button>
+                        {% else %}
+                        <button type="submit" name="applied" value="1">I used this</button>
+                        {% endif %}
+                    </form>
                     {% if comment.id in ratings %}
+                    <form method="post" action="{{ url_for('ratings.specificity', comment_id=comment.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <p class="note">Did it point to specific lines and changes?</p>
+                        {% set is_specific = current.specific is not none and current.specific %}
+                        {% set is_vague = current.specific is not none and not current.specific %}
+                        <button type="submit" name="specific" value="1"{% if not is_specific %} class="secondary-action"{% endif %}
+                                aria-pressed="{{ 'true' if is_specific else 'false' }}">{% if is_specific %}✓ {% endif %}Specific</button>
+                        <button type="submit" name="specific" value="0"{% if not is_vague %} class="secondary-action"{% endif %}
+                                aria-pressed="{{ 'true' if is_vague else 'false' }}">{% if is_vague %}✓ {% endif %}Vague</button>
+                    </form>
                     <form method="post" action="{{ url_for('ratings.delete', comment_id=comment.id) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit">Remove rating</button>
@@ -70,10 +125,7 @@
                     {% endif %}
                     {% if g.user.id == comment.author_id %}
                     <p><a href="{{ url_for('comments.edit', comment_id=comment.id) }}">Edit comment</a></p>
-                    <form method="post" action="{{ url_for('comments.delete', comment_id=comment.id) }}">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <button type="submit">Delete comment</button>
-                    </form>
+                    <p><a class="button-danger" href="{{ url_for('comments.confirm_delete', comment_id=comment.id) }}">Delete comment</a></p>
                     {% endif %}
                 </article>
             </li>
@@ -84,21 +136,51 @@
     </section>
 
     <section class="editor comment-editor" aria-labelledby="write-comment-heading">
-        <h3 id="write-comment-heading">Add feedback or a follow-up</h3>
+        {% if g.user.id == resume.user_id %}
+        <h3 id="write-comment-heading">Add a follow-up</h3>
         <form class="editor" method="post" action="{{ url_for('comments.create', resume_id=resume.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label for="comment">Your comment</label>
-            <p id="comment-instructions" class="note">For useful feedback, identify the passage or problem,
-                explain why it matters, and suggest a concrete improvement. Suggest clearer wording for what
-                actually happened; don't invent numbers or results. Questions and owner follow-ups are welcome.</p>
+            {% with line_required=False %}{% include "line_field.html" %}{% endwith %}
+            <label for="comment">Your follow-up</label>
+            <p id="comment-instructions" class="note">Reply to reviewers or ask a question about their feedback.</p>
             <textarea id="comment" name="comment" rows="6" maxlength="{{ comment_limit }}" required
-                aria-describedby="comment-instructions comment-limit"
-                placeholder="For example, describe what you actually did and who it helped."></textarea>
-            <p id="comment-limit" class="note">Up to {{ comment_limit }} characters. All authenticated members can read comments.</p>
-            <button type="submit">Post comment</button>
+                aria-describedby="comment-instructions comment-limit"></textarea>
+            <p id="comment-limit" class="note">Up to {{ comment_limit }} characters. {% if resume.share_token %}Only the owner and signed-in people who have the share link can read comments.{% else %}All signed-in members can read comments.{% endif %}</p>
+            <button type="submit">Post follow-up</button>
         </form>
+        {% else %}
+        <h3 id="write-comment-heading">Write a review</h3>
+        <form class="editor" method="post" action="{{ url_for('comments.create', resume_id=resume.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <p class="note">Suggest clearer wording for what actually happened; don't invent numbers or results.</p>
+            {% with line_required=True %}{% include "line_field.html" %}{% endwith %}
+            {% include "review_sections.html" %}
+            <p class="note">{% if resume.share_token %}Only the owner and signed-in people who have the share link can read reviews.{% else %}All signed-in members can read reviews.{% endif %}</p>
+            {% include "review_timer.html" %}
+            <button type="submit"{% if locked %} disabled{% endif %}>Post review</button>
+        </form>
+        {% endif %}
     </section>
     </div>
     </div>
+
+    {% if reviews|length >= 2 %}
+    <section class="card editor compare-section after-card" aria-labelledby="compare-heading">
+        <h2 id="compare-heading">Compare reviews</h2>
+        <p class="note">Each row is one part of the review template. Where reviewers say the same
+            thing, it's probably worth changing; where they differ, use your own judgment or ask them.</p>
+        {% for key, label, hint in sections %}
+        <h3>{{ label }}</h3>
+        <div class="compare-row">
+            {% for review in reviews %}
+            <div class="compare-cell">
+                <p class="note"><a href="#comment-{{ review.comment.id }}">{{ review.comment.author_display_name }}</a></p>
+                <div class="comment-text">{{ review.parts[key] }}</div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endfor %}
+    </section>
+    {% endif %}
 </div>
 {% endblock %}

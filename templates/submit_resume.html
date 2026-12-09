@@ -9,12 +9,25 @@
 <p>Paste your resume or upload a PDF or Word file to get feedback.</p>
 {% endif %}
 </div></header>
-<p id="submission-audience" class="note">All authenticated members can read your resume and feedback request.
-    Remove contact details and anything you do not want to share before posting.</p>
+{% set private = request.form.get("private") == "1" if "private" in request.form else (resume and resume.share_token) %}
+<p>Reviewing is free. There are no fees.</p>
 {% if error %}<p class="message-error" role="alert">{{ error }}</p>{% endif %}
 <form class="card editor after-card" method="post" enctype="multipart/form-data"
       action="{{ url_for('resumes.edit', resume_id=resume.id) if resume else url_for('resumes.create') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <fieldset class="resume-visibility">
+        <legend>Who can read your resume and feedback request?</legend>
+        <input type="radio" id="public-visibility" name="private" value="0"{% if not private %} checked{% endif %}>
+        <label for="public-visibility">All signed-in members</label>
+        <input type="radio" id="private-visibility" name="private" value="1"{% if private %} checked{% endif %}>
+        <label for="private-visibility">Only people with my link</label>
+        <p id="submission-audience">
+            <span class="public-audience">All signed-in members can read your resume and feedback request.</span>
+            <span class="private-audience">Only you and signed-in people who have your share link can read this resume and feedback request. Private resumes are hidden from Browse.</span>
+        </p>
+    </fieldset>
+    <p>We try to hide email addresses and phone numbers automatically, but this can miss some
+        formats. Remove your name, contact details and anything else you do not want to share before posting.</p>
     <label for="target_field">Target field</label>
     <select id="target_field" name="target_field" required>
         <option value="">Choose a field</option>
@@ -31,18 +44,32 @@
               maxlength="{{ feedback_limit }}" aria-describedby="feedback-limit">{{ feedback_request }}</textarea>
     <p id="feedback-limit" class="note">Up to {{ feedback_limit }} characters.</p>
 
+    {% set mode = input_mode or request.form.get("input_mode") or ("paste" if content else "upload") %}
+    <fieldset class="input-mode">
+        <legend>How do you want to add your resume?</legend>
+        <label><input type="radio" id="mode-upload" name="input_mode" value="upload"{% if mode == "upload" %} checked{% endif %}> Upload a file</label>
+        <label><input type="radio" id="mode-paste" name="input_mode" value="paste"{% if mode != "upload" %} checked{% endif %}> Paste text</label>
+    </fieldset>
+
+    <div class="upload-mode">
     <label for="resume_file">Upload your resume (PDF or Word .docx)</label>
     <input id="resume_file" name="resume_file" type="file" accept=".pdf,.docx"
-           aria-describedby="resume-file-note">
+           aria-describedby="resume-file-note file-too-big" data-max-bytes="{{ max_upload_bytes }}">
+    <p id="file-too-big" class="message-error" role="alert" hidden>{{ too_big }}</p>
+    <script src="{{ url_for('static', filename='upload_limit.js') }}" defer></script>
     <button type="submit" aria-describedby="resume-file-note" formnovalidate
             formaction="{{ url_for('resumes.import_file', resume_id=resume.id) if resume else url_for('resumes.import_file') }}">Import file for review</button>
     <p id="resume-file-note" class="note">Up to 2 MB. Importing fills the text box below.
         Check and edit the text before saving. Only the text is saved.</p>
 
+    </div>
+
+    <div class="paste-mode">
     <label for="resume">Resume text</label>
     <textarea id="resume" name="resume" rows="12" maxlength="{{ resume_limit }}" aria-describedby="resume-note"
               placeholder="Paste your resume here...">{{ content }}</textarea>
     <p id="resume-note" class="note">Paste your text here or edit the imported text before saving. Up to {{ resume_limit }} characters.</p>
+    </div>
     <button type="submit" aria-describedby="submission-audience">{{ "Save changes" if resume else "Submit Resume" }}</button>
 </form>
 {% if resume %}<p class="after-card"><a href="{{ url_for('resumes.detail', resume_id=resume.id) }}">Back to resume</a></p>{% endif %}

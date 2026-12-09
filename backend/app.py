@@ -5,6 +5,8 @@ from datetime import datetime
 from flask import Flask, abort, render_template, request
 from flask_wtf.csrf import CSRFError, CSRFProtect
 
+from backend.feedback_client import FeedbackUnavailable
+
 from backend import auth, comments, database, resumes, ratings, sqlite_storage
 
 
@@ -22,7 +24,7 @@ def allow_uploads():
     Registered before CSRFProtect, whose own hook reads the form before any view runs.
     """
     if request.endpoint in UPLOAD_ENDPOINTS:
-        request.max_content_length = resumes.MAX_UPLOAD_BYTES + 64 * 1024  # Allow for the rest of the form.
+        request.max_content_length = resumes.MAX_UPLOAD_BYTES + 256 * 1024  # Allow for the rest of the form.
         if request.content_length is not None and request.content_length > request.max_content_length:
             abort(413)
 
@@ -30,7 +32,7 @@ def allow_uploads():
 def too_large(error):
     """Explain a request over the body limit instead of showing a bare 413."""
     if request.endpoint in UPLOAD_ENDPOINTS:
-        message = "That file is too large. Upload a PDF or Word file under 2 MB, or paste the text."
+        message = resumes.TOO_BIG
     else:
         message = "That request is too large."
     return render_template("error.html", message=message), 413
@@ -57,6 +59,11 @@ def ready():
     return {"status": "unavailable"}, 503
 
 
+def feedback_unavailable(error):
+    """Show a retryable failure without leaking internal hosts or credentials."""
+    return render_template("error.html", message="Resume feedback is temporarily unavailable. Please try again shortly."), 503
+
+
 def create_app(config=None):
     """Make an app with optional settings, including the storage choice."""
     project_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,6 +78,8 @@ def create_app(config=None):
     )
     application.config.update(
         DATABASE_URL=os.getenv("DATABASE_URL"),
+        FEEDBACK_API_URL=os.getenv("FEEDBACK_API_URL"),
+        FEEDBACK_API_KEY=os.getenv("FEEDBACK_API_KEY"),
         SECRET_KEY=os.getenv("SECRET_KEY"),
         STORAGE_BACKEND=sqlite_storage,
         SESSION_COOKIE_HTTPONLY=True,
@@ -93,6 +102,7 @@ def create_app(config=None):
     CSRFProtect(application)
     application.register_error_handler(CSRFError, csrf_error)
     application.register_error_handler(413, too_large)
+    application.register_error_handler(FeedbackUnavailable, feedback_unavailable)
     application.register_blueprint(auth.bp)
     application.register_blueprint(resumes.bp)
     application.register_blueprint(comments.bp)

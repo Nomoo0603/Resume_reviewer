@@ -1,13 +1,29 @@
 """Validate resume submissions and serve pages for authenticated members."""
 
+import re
+import secrets
+import time
+from urllib.parse import urlsplit, parse_qs
+
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from backend import database
 from backend.auth import login_required
-from backend.comments import COMMENT_LIMIT
-from backend.uploads import MAX_UPLOAD_BYTES, extract_upload, UploadError
+from backend.comments import (
+    COMMENT_LIMIT,
+    DEEP_REVIEW_SECONDS,
+    SECTION_LIMIT,
+    SECTIONS,
+    line_count,
+    resume_version,
+    review_sections,
+    review_started,
+    timer_context,
+)
+from backend.uploads import MAX_UPLOAD_BYTES, TOO_BIG, extract_upload, UploadError
 from backend.models import FIELDS
-from backend.permissions import require_owner
+from backend.fields import normalize_field
+from backend.permissions import grant_shared_view, require_owner, require_viewer
 
 bp = Blueprint("resumes", __name__)
 
@@ -15,6 +31,26 @@ RESUME_LIMIT = 20000
 FEEDBACK_LIMIT = 1000
 PAGE_SIZE = 10
 MAX_PAGE = 1000000
+
+# Bounded repeats (RFC length limits) keep matching linear on 20,000-character input.
+EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,190}")
+# (555) 123-4567, 555.123.4567, +1 555 123 4567, + then 3-6 digit groups (+44 20 7946 0958),
+# or compact +442079460958. Separators never include a line break, so a date range on the
+# next line is kept; fixed group sizes keep "2019 - 2023" after a number on the same line.
+PHONE = re.compile(
+    r"(?:\+\d{1,3}[ \t.-]?)?\(?\b\d{3}\)?[ \t.-]?\d{3}[ \t.-]?\d{4}\b"
+    r"|\+\d{1,3}(?:[ \t.-]\d{2,4}){2,5}\b"
+    r"|\+\d{8,15}\b"
+)
+
+
+def redact(text):
+    """Replace emails and phone numbers before anything is saved.
+
+    ponytail: regex only. Names are not detected, and an international number
+    written right before a year can absorb that year. Use a PII library if that matters.
+    """
+    return PHONE.sub("[phone]", EMAIL.sub("[email]", text))
 
 
 def submission_error(content, target_field, feedback_request):
@@ -31,12 +67,44 @@ def submission_error(content, target_field, feedback_request):
 UNREADABLE_FILE = "Upload a readable .pdf or .docx file, or paste your resume as text."
 
 
-def submission_form(content="", target_field="", feedback_request="", error=None, resume=None):
+def wants_upload(upload):
+    """Use the selected mode; older forms indicate an upload by supplying a file."""
+    mode = request.form.get("input_mode")
+    return mode == "upload" or (mode is None and upload is not None and bool(upload.filename))
+
+
+def chosen_share_token(current=None):
+    """Keep (or create) a share token when Private is ticked; None makes the resume public."""
+    choice = request.form.get("private", "0")
+    if choice not in ("0", "1"):
+        abort(400)
+    if choice == "0":
+        return None
+    return current or secrets.token_urlsafe(16)
+
+
+def resumes_allowed(user_id):
+    """How many more resumes this member may post: 1 free, then 1 per review given.
+
+    Survey: most people would give one review per review received, and about 50
+    reviews were offered for 30 needed, so a 1:1 exchange has a buffer.
+    ponytail: extra reviews only bank more posts; priority matching for them can come later.
+    """
+    balance = database.review_balance(user_id)
+    return max(0, balance["given"] + 1 - balance["posted"])
+
+
+NEED_REVIEW = ("Review someone else's resume first. Each resume you review lets you post one "
+               "more of your own. Use Browse resumes above to find one.")
+
+
+def submission_form(content="", target_field="", feedback_request="", error=None, resume=None, input_mode=None):
     """Keep form values and limits together for initial display and errors."""
     return render_template(
-        "submit_resume.html", content=content, target_field=target_field,
+        "submit_resume.html", content=content, target_field=normalize_field(target_field) or target_field,
         feedback_request=feedback_request, error=error, resume=resume,
         resume_limit=RESUME_LIMIT, fields=FIELDS, feedback_limit=FEEDBACK_LIMIT,
+        max_upload_bytes=MAX_UPLOAD_BYTES, too_big=TOO_BIG, input_mode=input_mode,
     )
 
 
@@ -44,6 +112,8 @@ def submission_form(content="", target_field="", feedback_request="", error=None
 @login_required
 def new():
     """Show the existing submission form with a privacy explanation."""
+    if resumes_allowed(g.user["id"]) == 0:
+        return render_template("error.html", message=NEED_REVIEW), 403
     return submission_form()
 
 
@@ -51,17 +121,20 @@ def new():
 @login_required
 def create():
     """Save text under the signed-in user's ID and open its detail page."""
+    if resumes_allowed(g.user["id"]) == 0:
+        return render_template("error.html", message=NEED_REVIEW), 403
     upload = request.files.get("resume_file")
-    if upload is not None and upload.filename:
+    if wants_upload(upload):
         return review_upload(upload)
     content = request.form.get("resume", "")
-    target_field = request.form.get("target_field", "")
+    target_field = normalize_field(request.form.get("target_field", "")) or ""
     feedback_request = request.form.get("feedback_request", "")
     error = submission_error(content, target_field, feedback_request)
     if error is not None:
         return submission_form(content, target_field, feedback_request, error), 400
     resume = database.create_resume(
-        g.user["id"], content, target_field.strip(), feedback_request
+        g.user["id"], redact(content), redact(target_field.strip()), redact(feedback_request),
+        share_token=chosen_share_token(),
     )
     return redirect(url_for("resumes.detail", resume_id=resume["id"]), code=303)
 
@@ -73,10 +146,22 @@ def detail(resume_id):
     resume = database.get_resume_by_id(resume_id)
     if resume is None:
         abort(404)
+    require_viewer(resume)
     comments = database.list_comments(resume_id)
-    return render_template("view_resume.html", resume=resume, comments=comments,
+    elapsed = None
+    if g.user["id"] != resume["user_id"]:
+        elapsed = int(time.time()) - review_started(resume_id)
+    # Peer reviews still in template shape, for the side-by-side comparison.
+    reviews = []
+    for comment in comments:
+        parts = review_sections(comment["content"])
+        if parts is not None and comment["author_id"] != resume["user_id"]:
+            reviews.append({"comment": comment, "parts": parts})
+    return render_template("view_resume.html", resume=resume, comments=comments, reviews=reviews,
                            ratings=database.list_ratings(resume_id),
-                           comment_limit=COMMENT_LIMIT)
+                           comment_limit=COMMENT_LIMIT, sections=SECTIONS, section_limit=SECTION_LIMIT,
+                           line_count=line_count(resume), version=resume_version(resume),
+                           deep_review=DEEP_REVIEW_SECONDS, **timer_context(elapsed), **list_return_context())
 
 
 @bp.route("/resumes/<int:resume_id>/edit", methods=["GET", "POST"])
@@ -89,21 +174,69 @@ def edit(resume_id):
     require_owner(resume["user_id"])
     if request.method == "POST":
         upload = request.files.get("resume_file")
-        if upload is not None and upload.filename:
+        if wants_upload(upload):
             return review_upload(upload, resume)
         content = request.form.get("resume", "")
-        target_field = request.form.get("target_field", "")
+        target_field = normalize_field(request.form.get("target_field", "")) or ""
         feedback_request = request.form.get("feedback_request", "")
         error = submission_error(content, target_field, feedback_request)
         if error is not None:
             return submission_form(content, target_field, feedback_request, error, resume), 400
-        changed = database.update_resume(resume_id, content, target_field.strip(), feedback_request)
+        privacy = {}
+        if "private" in request.form:
+            token = chosen_share_token(resume["share_token"])
+            if token != resume["share_token"]:
+                privacy["share_token"] = token
+        changed = database.update_resume(resume_id, redact(content), redact(target_field.strip()),
+                                         redact(feedback_request), **privacy)
         if not changed:
             abort(404)
         flash("Resume updated. Existing comments were kept.")
         return redirect(url_for("resumes.detail", resume_id=resume_id), code=303)
     return submission_form(resume["content"], resume["target_field"],
                            resume["feedback_request"], resume=resume)
+
+
+@bp.post("/resumes/<int:resume_id>/share-link")
+@login_required
+def replace_share_link(resume_id):
+    """Swap a private resume's link in one update: the old link stops working, it stays private."""
+    resume = database.get_resume_by_id(resume_id)
+    if resume is None:
+        abort(404)
+    require_owner(resume["user_id"])
+    if not database.replace_share_link(resume_id, g.user["id"]):
+        abort(400)
+    flash("New share link created. The old link no longer works.")
+    return redirect(url_for("resumes.detail", resume_id=resume_id), code=303)
+
+
+@bp.get("/r/<token>")
+@login_required
+def shared(token):
+    """Open a private resume from its share link and remember access in this browser."""
+    resume = database.get_resume_by_token(token) if len(token) <= 64 else None
+    if resume is None:
+        abort(404)
+    grant_shared_view(token)
+    return redirect(url_for("resumes.detail", resume_id=resume["id"]))
+
+
+@bp.get("/resumes/<int:resume_id>/delete")
+@login_required
+def confirm_delete(resume_id):
+    """Show the owner what will be removed when they delete their resume."""
+    resume = database.get_resume_by_id(resume_id)
+    if resume is None:
+        abort(404)
+    require_owner(resume["user_id"])
+    return render_template(
+        "confirm_delete.html",
+        label="Delete résumé",
+        message="Deleting this résumé will also delete all its comments.",
+        delete_url=url_for("resumes.delete", resume_id=resume_id),
+        cancel_url=url_for("resumes.detail", resume_id=resume_id),
+    )
 
 
 @bp.post("/resumes/<int:resume_id>/delete")
@@ -129,18 +262,24 @@ def resume_list(user_id=None):
     if page < 1 or page > MAX_PAGE:
         abort(400)
     target_field = request.args.get("field", "").strip()
-    if target_field and target_field not in FIELDS:
-        abort(400)
-    # ponytail: storage still matches by substring, so résumés saved before the
-    # dropdown existed (free text like "Software Engineering intern") still show up.
+    if target_field:
+        target_field = normalize_field(target_field)
+        if target_field is None:
+            abort(400)
+    # Storage normalizes known legacy labels before filtering and pagination.
     # One extra row tells us whether a next page exists without counting all rows.
-    records = database.list_resumes(user_id, target_field, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+    # Soft match: on the community feed, resumes in the member's review fields come first.
+    preferred = g.user["review_fields"] if user_id is None and not target_field else []
+    records = database.list_resumes(user_id, target_field, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE,
+                                    preferred)
     if page > 1 and not records:
         abort(404)
+    for record in records:  # the card label uses the same category as the ordering
+        record["in_your_fields"] = normalize_field(record["target_field"] or "") in preferred
     return render_template(
         "resume_list.html", resumes=records[:PAGE_SIZE], has_next=len(records) > PAGE_SIZE,
         page=page, target_field=target_field, is_mine=user_id is not None,
-        endpoint=request.endpoint, fields=FIELDS,
+        endpoint=request.endpoint, fields=FIELDS, preferred=preferred,
     )
 
 
@@ -169,6 +308,8 @@ def import_file(resume_id=None):
         if resume is None:
             abort(404)
         require_owner(resume["user_id"])
+    elif resumes_allowed(g.user["id"]) == 0:
+        return render_template("error.html", message=NEED_REVIEW), 403
     return review_upload(request.files.get("resume_file"), resume)
 
 
@@ -178,7 +319,7 @@ def review_upload(upload, resume=None):
     target = request.form.get("target_field", "")
     feedback = request.form.get("feedback_request", "")
     if upload is None or not upload.filename:
-        return submission_form(pasted, target, feedback, "Choose a PDF or DOCX file to import.", resume), 400
+        return submission_form(pasted, target, feedback, "Choose a PDF or Word file to upload, or switch to Paste text.", resume), 400
     try:
         content = extract_upload(upload)
     except UploadError as error:
@@ -192,4 +333,28 @@ def review_upload(upload, resume=None):
         return submission_form(pasted, target, feedback,
             "The extracted résumé exceeds 20,000 characters. Use a shorter document or paste the relevant text.", resume), 400
     flash("File imported. Review the extracted text below, remove private details, and submit when ready. Nothing has been saved yet.")
-    return submission_form(content, target, feedback, resume=resume)
+    return submission_form(content, target, feedback, resume=resume, input_mode="paste")
+
+
+def list_return_context():
+    """Rebuild Back destinations from known list routes and bounded parameters."""
+    fallback = {"back_url": url_for("resumes.feed"), "back_label": "Back to Browse"}
+    value = request.args.get("return_to", "")
+    try:
+        parts = urlsplit(value)
+        if parts.scheme or parts.netloc or parts.fragment or parts.path not in ("/resumes", "/my-resumes"):
+            return fallback
+        query = parse_qs(parts.query)
+        page = int(query.get("page", ["1"])[0])
+        field = query.get("field", [""])[0]
+        if not 1 <= page <= MAX_PAGE:
+            return fallback
+        if field:
+            field = normalize_field(field)
+            if field is None:
+                return fallback
+    except ValueError:
+        return fallback
+    endpoint = "resumes.mine" if parts.path == "/my-resumes" else "resumes.feed"
+    return {"back_url": url_for(endpoint, page=page, field=field),
+            "back_label": "Back to My Résumés" if endpoint == "resumes.mine" else "Back to Browse"}
