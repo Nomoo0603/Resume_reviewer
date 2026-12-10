@@ -1,47 +1,63 @@
 # User-testing deployment
 
-The shared source repository remains https://github.com/Rimcheb/Resume_reviewer.
-This fork hosts the `deploy/user-testing` branch in Noah's Vercel project
-`resume-reviewer-testing`, with a separate Neon Postgres database. New testers
-create new accounts; existing Render/PythonAnywhere records have not been copied.
+Public link: https://resume-reviewer-testing.vercel.app
 
-Initial code: current team main, Postgres support from #94, the reviewed upload
-confirmation flow from #118, and the isolated parser modules/dependency versions
-from Khalifa's #120. The parser keeps the Python dependency path so it can find
-Vercel's packaged libraries, but receives no database/session credentials.
-The blue design from #123 is integrated with current forms and ownership controls
-in `fix/blue-ui-current-app`; required display names, field dropdowns, editing,
-ratings, navigation logout and the upload review step are retained.
-This deployment does not mean these PRs have been merged into the shared main.
+The shared source is `Rimcheb/Resume_reviewer`. Noah's Vercel project builds
+`Nomoo0603/Resume_reviewer`, branch `deploy/user-testing`, using Flask and persistent
+Neon Postgres. This hosted app runs in combined mode. The separate web, feedback,
+and database services remain the local Docker Compose setup (see DOCKER.md).
 
-## Updates
+## Updating the site
 
-The `Sync team main for user testing` GitHub Actions workflow checks the shared
-main branch about every 15 minutes (GitHub can delay scheduled runs). It merges
-new commits into a candidate, runs tests, and checks the existing hosted schema
-without modifying it. Only then does it push this deployment branch, which
-triggers Vercel. Conflicts, failed tests or incompatible schema stop the update
-and preserve the current branch. Review any required migration before retrying.
-This check cannot prevent every runtime or build failure; check Vercel after updates.
+The fork's default branch is `deploy/user-testing`. Its scheduled sync checks team
+main about every 15 minutes; GitHub may delay scheduled runs. A manual run is
+available in Actions under **Sync team main for user testing**.
 
-Use Actions → Sync team main for user testing → Run workflow to check immediately.
-Select `redeploy` to rebuild even without new team commits. Work on feature PRs
-in the original repository; individual feature-branch pushes are not published.
+The workflow merges reviewed main into a candidate, runs tests with a disposable
+Postgres database, and checks the hosted schema without changing it. Merge
+conflicts, failing tests, or an incompatible schema stop publication. A successful
+push is followed by an availability and exact-commit check of the public site;
+if Vercel does not serve that commit, the workflow fails instead of claiming the
+release was verified. A verification failure after pushing does not undo the push.
+Inspect Vercel before deciding whether to retry or roll back.
 
-The fork's default branch is `deploy/user-testing` so its scheduled workflow runs.
-The team's main branch and repository settings remain managed by the team.
+`redeploy` creates a rebuild commit after the checks pass. Feature branches and
+unmerged team PRs do not enter the scheduled deployment. Database upgrades are
+manual: first take a managed snapshot or dump, restore it separately, test the
+upgrade on a copy, then apply the reviewed upgrade to the live database. Never
+put `init-db` or schema upgrades into the automatic build.
 
 ## Private settings
 
-Vercel Production needs `DATABASE_URL`, `SECRET_KEY`, and `COOKIE_SECURE=true`.
-GitHub's `DEPLOY_DATABASE_URL` secret is used only by the compatibility check.
-Credentials are stored in service settings, never in committed files. The database
-is initialized once with the existing Flask `init-db` command, outside deployments.
-Do not rerun initialization as a reset or put it in a build command.
+Production uses `DATABASE_URL`, `SECRET_KEY`, and `COOKIE_SECURE=true` in Vercel.
+The workflow uses GitHub's `DEPLOY_DATABASE_URL` secret for its read-only schema
+check. Keep secrets out of Git and logs. Keep the production session key stable.
+Use separate, branch-specific Preview settings for release candidates.
 
-## Testing a release
+Vercel's system variables supply the build SHA. Check a deployment with:
 
-Check `/health` and `/ready`, then register two fictional accounts. Submit a
-resume from one, comment from the other, and rate the comment as the owner.
-Check a PDF/DOCX import: review the extracted text before saving it. Trigger a
-second deployment, log in again, and confirm the same discussion and rating remain.
+```bash
+python scripts/check_deployment.py https://resume-reviewer-testing.vercel.app --expected-commit FULL_DEPLOYMENT_COMMIT
+```
+
+Use the commit on the deployment branch, which may differ from the team main
+commit because the fork retains its deployment workflow. `/version` returns
+`unknown` if build metadata is missing; health alone does not prove freshness.
+
+## Release checks and recovery
+
+Before promoting a release, check two fictional accounts, login destination,
+upload confirmation, peer feedback, ownership rules and rating persistence.
+Observe the actual five-minute review timer. Rebuild and sign in again to check
+that the same saved discussion remains. Record the tested commit and results.
+These technical checks are separate from real user-testing sessions.
+
+For recovery, keep the previous Vercel deployment and the pre-upgrade database
+snapshot. Restore snapshots into a separate branch first. Do not replace the live
+database with an older snapshot without accounting for newer user writes. An
+application rollback and a database restore are separate operations.
+
+The December update candidate reconciles team main `ca13d72` after the scheduled
+merge conflicted. It also includes the version check proposed in team PR #153;
+that PR still requires teammate review before merging into team main. The
+production release is only complete after the candidate and public checks pass.
