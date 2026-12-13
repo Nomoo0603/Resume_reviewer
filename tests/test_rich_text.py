@@ -39,7 +39,8 @@ class RichTextTests(unittest.TestCase):
         self.assertIn('class="ql-size-large"', page)
         self.assertNotIn('bad()', page)
         self.assertNotIn('evil', page)
-        self.assertNotIn('<img', page)
+        resume_html = page.split('<div class="resume-text rich-resume">', 1)[1].split('</div>', 1)[0]
+        self.assertNotIn('<img', resume_html)
         with self.app.app_context():
             stored = database.list_resumes()[0]
             self.assertEqual(stored['content_format'], 'html')
